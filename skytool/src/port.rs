@@ -105,7 +105,13 @@ fn patch_boot(img: &[u8]) -> Result<Vec<u8>> {
     // Keep the partition-sized length; leave any AVB data further along where it is.
     // also when the result is longer than the image: what stood behind the boot contents would be lost
     let covered = out.len().min(img.len());
-    ensure!(covered <= old_end || img[old_end..covered].iter().all(|&b| b == 0), "patched image would overwrite data after the boot contents");
+    if let Some(i) = img.get(old_end..covered).and_then(|d| d.iter().position(|&b| b != 0)) {
+        let at = old_end + i;
+        bail!("patched image would overwrite data after the boot contents: {} at {at:#x}, contents end at {old_end:#x}, \
+            the loader needs up to {covered:#x}, {} AVB footer at the end",
+            if img[at..].starts_with(b"AVB0") { "AVB data" } else { "unknown data" },
+            if img[img.len() - 64..].starts_with(b"AVBf") { "an" } else { "no" });
+    }
     if img.len() >= out.len() {
         let n = out.len();
         out.extend_from_slice(&img[n..]);

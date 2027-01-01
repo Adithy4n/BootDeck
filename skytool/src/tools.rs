@@ -6,6 +6,7 @@ use std::{fs, io::Read, path::Path, process::Command};
 
 const P: usize = 4096;
 const GAP: usize = 1 << 20;
+const FOOT: usize = 64; // an AVB footer
 
 fn be64(d: &[u8], o: usize) -> Result<usize> {
     let v = ((be(d, o)? as u64) << 32) | be(d, o + 4)? as u64;
@@ -14,30 +15,55 @@ fn be64(d: &[u8], o: usize) -> Result<usize> {
     Ok(v as usize)
 }
 
+/// (size of the signed part, place of the vbmeta, its size) from the AVB footer at `at`, if it fits this image.
+fn footer(d: &[u8], at: usize, end: usize) -> Option<(usize, usize, usize)> {
+    let foot = d.get(at..at + FOOT).filter(|f| f.starts_with(b"AVBf"))?;
+    let (orig, off, size) = (be64(foot, 12).ok()?, be64(foot, 20).ok()?, be64(foot, 28).ok()?);
+    (end <= off && orig <= off && size >= 4 && off + size <= at && d[off..].starts_with(b"AVB0")).then_some((orig, off, size))
+}
+
+/// The image as long as the partition, with GAP free bytes after the boot contents for the loader.
+/// What stands there (a 16 KiB boot signature, then the vbmeta) moves as one block, and the footer follows.
 pub fn fit_boot(img: &[u8], n: usize) -> Result<Vec<u8>> {
     let end = boot_end(img)?;
     ensure!(img.len() <= n, "image is larger than the partition");
+    let last = img.len() - FOOT;
+    let mut at = last;
+    if footer(img, at, end).is_none() {
+        // a smaller image flashed to a larger partition has its footer at its own end
+        let found: Vec<usize> = (end + P..img.len()).step_by(P).map(|e| e - FOOT)
+            .filter(|&a| footer(img, a, end).is_some()).collect();
+        ensure!(found.len() < 2, "more than one AVB footer");
+        let stale = img[last..].starts_with(b"AVBf");
+        let Some(&a) = found.first() else {
+            ensure!(!stale, "unexpected AVB layout");
+            let mut d = img.to_vec();
+            d.resize(n, 0);
+            return Ok(d);
+        };
+        ensure!(stale || img[last..].iter().all(|&b| b == 0), "unknown data where the AVB footer belongs");
+        at = a;
+    }
+    let (mut orig, mut off, size) = footer(img, at, end).context("unexpected AVB layout")?;
     let mut d = img.to_vec();
-    let mut foot = d[d.len() - 64..].to_vec();
-    if !foot.starts_with(b"AVBf") {
-        d.resize(n, 0);
-        return Ok(d);
-    }
-    let (mut off, size) = (be64(&foot, 20)?, be64(&foot, 28)?);
-    ensure!(end <= off && off + size <= d.len() - 64 && cut(&d, off, 4) == b"AVB0", "unexpected AVB layout");
-    let len = d.len();
-    d[len - 64..].fill(0);
+    let mut foot = d[at..at + FOOT].to_vec();
+    d[at..at + FOOT].fill(0);
+    d[last..].fill(0);
     d.resize(n, 0);
-    if off < end + GAP {
-        let new = pad(off + size, P) + GAP;
-        ensure!(new + size <= n - 64, "no room to move vbmeta");
-        let blob = d[off..off + size].to_vec();
-        d[off..off + size].fill(0);
-        d[new..new + size].copy_from_slice(&blob);
-        off = new;
+    if off < end + GAP || d[end..end + GAP].iter().any(|&b| b != 0) {
+        let stop = off + size;
+        ensure!(stop + GAP <= n - FOOT, "no room to move vbmeta");
+        ensure!(d[stop..stop + GAP].iter().all(|&b| b == 0), "unknown data after vbmeta");
+        d.copy_within(end..stop, end + GAP);
+        d[end..end + GAP].fill(0);
+        orig += GAP;
+        off += GAP;
     }
+    // KernelSU refuses a boot whose contents, with the loader, are longer than this
+    orig = orig.max(end + GAP);
+    foot[12..20].copy_from_slice(&(orig as u64).to_be_bytes());
     foot[20..28].copy_from_slice(&(off as u64).to_be_bytes());
-    d[n - 64..].copy_from_slice(&foot);
+    d[n - FOOT..].copy_from_slice(&foot);
     Ok(d)
 }
 
@@ -296,3 +322,7 @@ pub fn pick_init(ota: &str, boot: Option<&str>, vendor_boot: Option<&str>) -> Re
     ensure!(meta("post-sdk-level").trim() == sdk, "build ID ({from}) and SDK level of the ROM do not agree");
     Ok(tag)
 }
+
+#[cfg(test)]
+#[path = "fit_tests.rs"]
+mod tests;
