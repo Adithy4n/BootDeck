@@ -57,7 +57,7 @@ tests/test_wiring.sh fails if these lists do not agree.
 ## Values to find (never reuse them on another chip)
 | Value | sky | pipa | Find it in |
 |---|---|---|---|
-| Framebuffer | 0xB8000000, 1080 wide | 0x9C000000, 1800 wide | splash reserved-memory node, panel |
+| Framebuffer | 0xB8000000, 1080 x 2460 | 0x9C000000, 1800 x 2880 | splash reserved-memory node, panel |
 | UFS | 0x01D84000, SMMU stream 0x580 | 0x01D84000, no SMMU | ufshc node |
 | SMMU | 0x15000000 | not used | apps-smmu node |
 | Volume Up | 0x0F135004 bit 0 (GPIO 53) | PMIC peripheral 0xC5 bit 0 | gpio-keys, TLMM or PMIC GPIO |
@@ -66,6 +66,9 @@ tests/test_wiring.sh fails if these lists do not agree.
 | RAM range | 0x80000000-0x900000000 | the same (loader/stub.c); not checked on a pipa | /memory, reserved-memory |
 | Partitions | cust, boot, vendor_boot, dtbo, misc | the same names; not checked on a pipa | GPT |
 | Firmware values copied from ABL | loader/merge.c | the same, without the driver settings | compare ABL's live tree with yours |
+
+The menu fills the panel: set `FB_W` and `FB_H` (held upright), and `UI_NUM` / `UI_DEN` for how much larger it is drawn (sky 1/1,
+pipa 6/5). The build stops if the layout does not fit.
 
 Also check every script for /roms/test1 and cust.
 
@@ -198,7 +201,7 @@ pipa_utils (teto_bootloader).
 
 | | |
 |---|---|
-| screen | `0x9c000000`, 1800 x 2880, 32 bit |
+| screen | `0x9c000000`, 1800 x 2880, 32 bit. The menu uses all of it, drawn 6/5 as large as on sky |
 | UFS | `0x01d84000`, read only. No SMMU in front of it, and the SMMU is not touched |
 | SPMI arbiter v5 | core `0x0c440000`, observer `0x0e600000`, config `0x0c40a000` |
 | Power, Volume Down | PM8150 PON, peripheral `0x08`, status bits 0 and 1 |

@@ -1,11 +1,11 @@
 /*
  * Screen drawing. -DUSERDEBUG, what goes on a phone: only the ROM menu; the log appears if something fails.
  * Without it (the PC tests): every diagnostic line in a panel below.
+ * Places and sizes are in layout units (UI_W x UI_H); PX() in device.h turns them into pixels.
  * No .data or .bss and no pointer tables: the stub runs wherever it is put.
  */
 #include "font_ui.h"
 
-#define UI_W		1080
 #define UI_BG		BLACK		/* stands for the background, a slow gradient on the ROM menu */
 #define UI_CARD		0xff1e1d27u
 #define UI_TEXT		WHITE
@@ -15,7 +15,8 @@
 #define UI_TEST		0xffc4a6ffu
 #define UI_BAD		RED
 #define UI_CARDS	452
-#define UI_STATUS_Y	1966
+#define UI_STATUS_Y	(UI_H - 374)
+_Static_assert(UI_CARDS + CFG_MAX * 186 <= UI_STATUS_Y, "the cards reach the status line");
 
 /* a of 256 parts ink on paper */
 static uint32_t ui_mix(uint32_t ink, uint32_t paper, uint32_t a)
@@ -26,19 +27,20 @@ static uint32_t ui_mix(uint32_t ink, uint32_t paper, uint32_t a)
 	return 0xff000000u | rb | g;
 }
 
-/* The colour at row y: the background is not one colour. */
+/* The colour at pixel row y: the background is not one colour. */
 static uint32_t ui_at(uint32_t colour, uint32_t y)
 {
 #ifdef USERDEBUG
 	if (colour == UI_BG)
-		return y < 1024 ? ui_mix(0xff101014u, 0xff241c38u, y / 4) : 0xff101014u;
+		return y < PX(1024) ? ui_mix(0xff101014u, 0xff241c38u, y * UI_DEN / UI_NUM / 4) : 0xff101014u;
 #else
 	(void)y;
 #endif
 	return colour;
 }
 
-static void ui_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t colour)
+/* In panel pixels. */
+static void ui_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t colour)
 {
 	for (uint32_t j = y; j < y + h; j++) {
 		uint32_t c = ui_at(colour, j);
@@ -47,16 +49,27 @@ static void ui_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t col
 	}
 }
 
+/* Both edges are converted, so neighbours meet without a gap. */
+static void ui_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t colour)
+{
+	ui_fill(PX(x), PX(y), PX(x + w) - PX(x), PX(y + h) - PX(y), colour);
+}
+
 /* A rectangle with round, smooth corners of radius r on something coloured `under`. */
 static void ui_round(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t r, uint32_t colour, uint32_t under)
 {
+	w = PX(x + w) - PX(x);
+	h = PX(y + h) - PX(y);
+	x = PX(x);
+	y = PX(y);
+	r = PX(r);
 	for (uint32_t j = 0; j < h; j++) {
 		uint32_t row = j < r ? j : j >= h - r ? h - 1 - j : r;	/* rows from the nearer edge */
 		if (row == r) {
-			ui_rect(x, y + j, w, 1, colour);
+			ui_fill(x, y + j, w, 1, colour);
 			continue;
 		}
-		ui_rect(x + r, y + j, w - 2 * r, 1, colour);
+		ui_fill(x + r, y + j, w - 2 * r, 1, colour);
 		for (uint32_t i = 0; i < r; i++) {
 			/* 16 points in the pixel: how many are inside the circle. Units of an eighth */
 			uint32_t in = 0;
@@ -94,20 +107,20 @@ static uint32_t ui_glyph(char c)
 	return (unsigned char)c < 0x20 || (unsigned char)c > 0x7e ? '?' - 0x20 : (unsigned char)c - 0x20u;
 }
 
-/* Text, 16 * scale pixels high. x = 0 centres it. What does not fit is left out. */
+/* Text, 16 * scale units high. x = 0 centres it. What does not fit is left out. */
 static void ui_text(uint32_t x, uint32_t y, const char *str, uint32_t scale,
 		    uint32_t ink, uint32_t paper)
 {
-	uint32_t high = 16 * scale, wide = 0, n = 0;
+	uint32_t high = PX(16 * scale), wide = 0, n = 0;
 
 	for (; str[n]; n++) {
 		uint32_t adv = font_adv[ui_glyph(str[n])] * high / FONT_H;
-		if (wide + adv > UI_W - (x ? x + 24 : 96))
+		if (wide + adv > PX(UI_W - (x ? x + 24 : 96)))
 			break;
 		wide += adv;
 	}
-	if (!x)
-		x = (UI_W - wide) / 2;
+	x = x ? PX(x) : (FB_W - wide) / 2;
+	y = PX(y);
 	for (uint32_t k = 0; k < n; k++) {
 		uint32_t g = ui_glyph(str[k]), adv = font_adv[g] * high / FONT_H;
 		for (uint32_t j = 0; j < high; j++) {
@@ -139,8 +152,7 @@ static void ui_status(const char *s, uint32_t colour)
 
 static void ui_open(const char *title)
 {
-	wipe();
-	ui_rect(0, 0, UI_W, SCREEN_END, UI_BG);
+	ui_rect(0, 0, UI_W, UI_H, UI_BG);
 	ui_round(60, 190, 56, 56, 18, UI_TEST, UI_BG);		/* two stacked decks */
 	ui_round(74, 206, 28, 9, 4, 0xff241c38u, UI_TEST);
 	ui_round(74, 222, 28, 9, 4, 0xff241c38u, UI_TEST);
@@ -148,9 +160,9 @@ static void ui_open(const char *title)
 	ui_text(56, 282, title, 6, UI_TEXT, UI_BG);
 	/* status.sh finds the installed loader by this text */
 #ifdef DEVICE_MARK
-	ui_text(0, 2282, "SKY LOADER " BUILD "  " DEVICE_MARK, 2, UI_MUTED, UI_BG);
+	ui_text(0, UI_H - 58, "SKY LOADER " BUILD "  " DEVICE_MARK, 2, UI_MUTED, UI_BG);
 #else
-	ui_text(0, 2282, "SKY LOADER " BUILD, 2, UI_MUTED, UI_BG);
+	ui_text(0, UI_H - 58, "SKY LOADER " BUILD, 2, UI_MUTED, UI_BG);
 #endif
 }
 
@@ -171,7 +183,7 @@ static const char *ui_name(const struct entry *e)
 static void ui_card(uint32_t i, uint32_t n, const struct entry *e, int selected, const char *note)
 {
 	uint32_t accent = e->files ? UI_TEST : UI_MAIN;
-	uint32_t x = 48, y = UI_CARDS + i * 186, w = 984, h = 164;
+	uint32_t x = 48, y = UI_CARDS + i * 186, w = UI_W - 96, h = 164;
 	uint32_t fill = selected ? ui_mix(accent, UI_CARD, 52) : UI_CARD;
 	uint32_t dot = selected ? accent : UI_EDGE;
 	char num[2] = { (char)('1' + i), 0 };
@@ -196,11 +208,11 @@ static void ui_card(uint32_t i, uint32_t n, const struct entry *e, int selected,
 /* What one button does. main: the one that starts the selected ROM. */
 static void ui_key(uint32_t i, const char *key, const char *does, int main)
 {
-	uint32_t x = 48 + i * 336, fill = main ? UI_TEST : UI_CARD;
+	uint32_t w = (UI_W - 144) / 3, x = 48 + i * (w + 24), y = UI_H - 250, fill = main ? UI_TEST : UI_CARD;
 
-	ui_box(x, 2090, 312, 152, 44, fill);
-	ui_text(x + 34, 2114, key, 2, main ? 0xff3b2d5cu : UI_MUTED, fill);
-	ui_text(x + 34, 2160, does, 3, main ? 0xff18141fu : UI_TEXT, fill);
+	ui_box(x, y, w, 152, 44, fill);
+	ui_text(x + 34, y + 24, key, 2, main ? 0xff3b2d5cu : UI_MUTED, fill);
+	ui_text(x + 34, y + 70, does, 3, main ? 0xff18141fu : UI_TEXT, fill);
 }
 #else
 static void ui_card(uint32_t i, uint32_t n, const struct entry *e, int selected, const char *note)
@@ -209,7 +221,7 @@ static void ui_card(uint32_t i, uint32_t n, const struct entry *e, int selected,
 	uint32_t fill = selected ? accent : UI_CARD;
 	uint32_t ink = selected ? UI_BG : UI_TEXT;
 	/* side by side, so the log keeps its height */
-	uint32_t w = 976 / n - 16, x = 60 + i * (w + 16), y = 340, h = 120;
+	uint32_t w = (UI_W - 104) / n - 16, x = 60 + i * (w + 16), y = 340, h = 120;
 	const char *name = ui_name(e);
 
 	(void)note;		/* the log says why */
@@ -250,7 +262,7 @@ static void ui_menu(const struct cfg *cfg, int sel, const char *note, int button
 static void ui_debug(const char *title)
 {
 	ui_text(0, 228, title, 4, UI_TEXT, UI_BG);
-	ui_box(16, TEXT_TOP - 24, 1048, LINES * LINE_H + 48, 32, UI_CARD);
+	ui_box(16, TEXT_TOP - 24, UI_W - 32, LINES * LINE_H + 48, 32, UI_CARD);
 }
 #endif
 

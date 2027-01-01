@@ -1,6 +1,10 @@
 /* Xiaomi sky (SM4450). Never use these on another chip. */
 #define FB_BASE		0xb8000000UL	/* splash region in the sky device tree */
+/* the screen: 1080 x 2460, drawn 1:1 (loader/device.h explains UI_NUM and UI_DEN) */
 #define FB_W		1080
+#define FB_H		2460
+#define UI_NUM		1
+#define UI_DEN		1
 
 /* UFS controller (ufshc@1d84000 in ravelin.dtsi). */
 #define UFS_BASE	0x01d84000UL

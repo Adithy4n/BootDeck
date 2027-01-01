@@ -5,12 +5,12 @@
  */
 #define DEVICE_MARK	"LOADER FOR PIPA"	/* flash_loader.sh and skytool look for this text */
 
-#define PANEL_BASE	0x9c000000UL	/* cont_splash_region@9c000000 */
+#define FB_BASE		0x9c000000UL	/* cont_splash_region@9c000000 */
+/* the screen: 1800 x 2880, all of it used. Drawn 6/5 as large: the layout is 1500 x 2400 */
 #define FB_W		1800
-#define PANEL_H		2880
-#define PANEL_PIXELS	(FB_W * PANEL_H)
-/* the 1080 x 2340 layout is drawn in the middle of the panel */
-#define FB_BASE		(PANEL_BASE + 4UL * ((PANEL_H - 2340) / 2 * FB_W + (FB_W - 1080) / 2))
+#define FB_H		2880
+#define UI_NUM		6
+#define UI_DEN		5
 
 #define UFS_BASE	0x01d84000UL	/* ufshc@1d84000 */
 /* The ufshc node has no iommus: its addresses are physical. The SMMU is not touched. */

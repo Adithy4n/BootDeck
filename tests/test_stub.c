@@ -21,10 +21,12 @@ static uint64_t tick_hz(void) { return 1000; }
 /* the panel: what is on it, and how it looked 2.5 s after the start */
 #ifdef DEVICE_PIPA
 #define FB_AT	0x9c000000u
+#define FB_WIDE	1800
 #define FB_PIXELS	(1800 * 2880)
 #else
 #define FB_AT	0xb8000000u
-#define FB_PIXELS	(1080 * 2340)
+#define FB_WIDE	1080
+#define FB_PIXELS	(1080 * 2460)
 #endif
 static uint32_t fb[FB_PIXELS], shot[FB_PIXELS];
 #endif
@@ -259,7 +261,7 @@ static void wr32(uint64_t a, uint32_t v)
 		return;
 	}
 #else
-	if (a >= 0xb8000000 && a < 0xb8000000 + 4 * 1080 * 2400) {
+	if (a >= 0xb8000000 && a < 0xb8000000 + 4 * 1080 * 2460) {	/* the same */
 		if (a < 0xb8000000 + 4 * 1080 * 200) colour = v;	/* band, not the bar */
 		else if (a == 0xb8000000 + 4 * (484 * 1080 + 60)) last_block = v;	/* first block */
 		return;
@@ -368,6 +370,24 @@ static int is_logo(void)
 			return 0;
 	return 1;
 }
+/* The menu covers the whole panel, and its left and right, and its top and bottom, margins are alike. */
+static void fills_panel(void)
+{
+	uint32_t high = FB_PIXELS / FB_WIDE, left = FB_WIDE, right = 0, top = high, bottom = 0;
+	for (uint32_t y = 0; y < high; y++)
+		for (uint32_t x = 0; x < FB_WIDE; x++) {
+			uint32_t v = shot[y * FB_WIDE + x];
+			assert(v != (y * FB_WIDE + x) * 2654435761u);	/* nothing of the logo is left */
+			if (v == shot[y * FB_WIDE])	/* the background of this row */
+				continue;
+			if (x < left) left = x;
+			if (x > right) right = x;
+			if (y < top) top = y;
+			if (y > bottom) bottom = y;
+		}
+	assert(left < FB_WIDE / 15 && FB_WIDE - 1 - right <= left + 1);
+	assert(top < high / 10 && high - 1 - bottom < high / 30);
+}
 /* The build that goes on the phone: a menu, then only the logo again. argv: fixtures, image for the picture */
 int main(int argc, char **argv)
 {
@@ -392,13 +412,14 @@ int main(int argc, char **argv)
 	logo();
 	run(0x50000000u, 2700, 2900, 2000, 2200, 0, 0);	/* menu, then Volume Up within the 3 s of a direct menu: main ROM */
 	assert(!jumped && is_logo() && memcmp(shot, fb, sizeof fb));
+	fills_panel();
 	if (argc > 2) {
 		FILE *f = fopen(argv[2], "wb");
 		assert(f);
 #ifdef DEVICE_PIPA
 		fprintf(f, "P6 1800 2880 255\n");
 #else
-		fprintf(f, "P6 1080 2340 255\n");
+		fprintf(f, "P6 1080 2460 255\n");
 #endif
 		for (uint32_t i = 0; i < FB_PIXELS; i++)
 			fputc(shot[i] >> 16, f), fputc(shot[i] >> 8, f), fputc(shot[i], f);

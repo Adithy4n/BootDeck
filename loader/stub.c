@@ -101,21 +101,24 @@ static inline void icache_back(uint64_t old)
 #define DT_MAX		0x200000u	/* largest DTB or overlay */
 #define DT_AREA		(4u * DT_MAX)	/* DTB, overlay, scratch (twice as large) */
 #define DROP_MAX	0x8000u	/* the main ROM list */
-#define BAND_PIXELS	(1080 * 200)
-#define SCREEN_END	2340
 #define SECONDS		20
 /* countdown bar under the band: one block disappears each second */
 #define BAR_TOP		484
 #define BAR_ROWS	12
-#define BLOCK_W		(960 / SECONDS)
+#define BLOCK_W		((UI_W - 120) / SECONDS)
 #define BLACK		0xff101014u	/* screen background */
 #ifdef USERDEBUG
 #define TEXT_TOP	1020		/* error details, only shown on a failure */
 #else
 #define TEXT_TOP	540		/* under the header, boot choice and bar */
-#define UI_HINT		2290
+#define UI_HINT		(UI_H - 50)
 #endif
-#define SCALE		2
+/* the log's font, in panel pixels: whole steps only, or its dots get uneven */
+#ifdef USERDEBUG
+#define SCALE		((2 * UI_NUM + UI_DEN - 1) / UI_DEN)
+#else
+#define SCALE		2		/* small: every line must fit */
+#endif
 #define COLS		64
 #ifdef USERDEBUG
 #define PANEL_X		64	/* lines up with the card labels */
@@ -124,12 +127,12 @@ static inline void icache_back(uint64_t old)
 #define PANEL_X		28
 #define PANEL_COLS	COLS
 #endif
-#define LINE_H		(16 * SCALE)
+#define LINE_H		((16 * SCALE * UI_DEN + UI_NUM - 1) / UI_NUM)
 #ifdef USERDEBUG
-#define LINES		((1950 - TEXT_TOP) / LINE_H)
-#define UI_HINT		2140
+#define LINES		((UI_H - 390 - TEXT_TOP) / LINE_H)
+#define UI_HINT		(UI_H - 200)
 #else
-#define LINES		((2250 - TEXT_TOP) / LINE_H)
+#define LINES		((UI_H - 90 - TEXT_TOP) / LINE_H)
 #endif
 #define GREEN	0xff6ee7a0u
 #define YELLOW	0xffffd166u	/* PMIC could not be read */
@@ -160,18 +163,6 @@ static inline void icache_back(uint64_t old)
 
 void stub_main(uint64_t fdt);
 
-
-/* Clear the whole panel where the layout does not cover it. */
-#ifdef PANEL_PIXELS
-static void wipe(void)
-{
-	for (uint32_t i = 0; i < PANEL_PIXELS; i++)
-		wr32(PANEL_BASE + 4UL * i, 0xff101014u);
-}
-#else
-#define wipe() do { } while (0)
-#endif
-
 #include "ui.h"
 #ifdef USERDEBUG
 #define UI(call)	call
@@ -188,8 +179,8 @@ static void paint(uint32_t colour)
 	return;
 #else
 	/* a small light at the top shows the last button */
-	ui_rect(0, 0, 1080, 200, BLACK);
-	ui_box(480, 150, 120, 20, 10, colour);
+	ui_rect(0, 0, UI_W, 200, BLACK);
+	ui_box((UI_W - 120) / 2, 150, 120, 20, 10, colour);
 #endif
 }
 
@@ -197,12 +188,8 @@ static void clear_screen(void)
 {
 #ifdef USERDEBUG
 	return;			/* ui_open() draws the screen */
-#endif
-#ifdef PANEL_PIXELS
-	wipe();
 #else
-	for (uint32_t i = 1080 * 200; i < 1080 * SCREEN_END; i++)
-		wr32(FB_BASE + 4UL * i, BLACK);
+	ui_rect(0, 200, UI_W, UI_H - 200, BLACK);	/* paint() did the top */
 #endif
 }
 
@@ -210,12 +197,10 @@ static void block(uint32_t n, uint32_t colour)
 {
 #ifdef USERDEBUG
 	/* one thin countdown bar above the status line */
-	ui_rect(60 + n * 48, 2044, 48, 8, colour == BLACK ? UI_EDGE : UI_TEST);
-	return;
+	ui_rect(60 + n * BLOCK_W, UI_H - 296, BLOCK_W, 8, colour == BLACK ? UI_EDGE : UI_TEST);
+#else
+	ui_rect(60 + n * BLOCK_W, BAR_TOP, BLOCK_W - 6, BAR_ROWS, colour);
 #endif
-	for (uint32_t y = BAR_TOP; y < BAR_TOP + BAR_ROWS; y++)
-		for (uint32_t x = 60 + n * BLOCK_W; x < 60 + (n + 1) * BLOCK_W - 6; x++)
-			wr32(PIXEL(x, y), colour);
 }
 
 /* Draw one line in the log panel, padded so it overwrites the old line. */
@@ -227,11 +212,11 @@ static void draw_line(uint32_t line, const char *str)
 		unsigned char c = *str ? (unsigned char)*str++ : ' ';
 		if (c < 0x20 || c > 0x7e)
 			c = '?';
-		for (uint32_t y = 0; y < LINE_H; y++)
+		for (uint32_t y = 0; y < 16 * SCALE; y++)
 			for (uint32_t x = 0; x < 8 * SCALE; x++) {
 				int on = font8x16[c - 0x20][y / SCALE] & (0x80 >> (x / SCALE));
-				uint32_t py = TEXT_TOP + line * LINE_H + y;
-				uint32_t px = PANEL_X + col * 8 * SCALE + x;
+				uint32_t py = PX(TEXT_TOP + line * LINE_H) + y;
+				uint32_t px = PX(PANEL_X) + col * 8 * SCALE + x;
 				wr32(PIXEL(px, py), on ? ink : UI_CARD);
 			}
 	}
@@ -273,19 +258,19 @@ static void log_show(const char *title, const char *selected, const char *why)
 	}
 
 	ui_open(title);
-	ui_box(16, 420, 1048, 180, 32, UI_CARD);
+	ui_box(16, 420, UI_W - 32, 180, 32, UI_CARD);
 	ui_text(64, 452, "SELECTED", 2, UI_MUTED, UI_CARD);
 	ui_text(64, 504, selected, 4, UI_TEST, UI_CARD);
 	uint32_t len = 0;
 	while (why[len])
 		len++;
-	ui_box(16, 640, 1048, len > 28 ? 256 : 176, 32, UI_CARD);
+	ui_box(16, 640, UI_W - 32, len > 28 ? 256 : 176, 32, UI_CARD);
 	ui_text(64, 672, "ERROR", 2, UI_MUTED, UI_CARD);
 	ui_wrap(64, 724, why, UI_BAD);
 	if (!n)
 		return;
 	uint32_t from = n > LINES ? n - LINES : 0;
-	ui_box(16, TEXT_TOP - 100, 1048, (n - from) * LINE_H + 132, 32, UI_CARD);
+	ui_box(16, TEXT_TOP - 100, UI_W - 32, (n - from) * LINE_H + 132, 32, UI_CARD);
 	ui_text(64, TEXT_TOP - 68, "DETAILS", 2, UI_MUTED, UI_CARD);
 	for (uint32_t i = from; i < n; i++)
 		draw_line(i - from, log_line(pick[i]));
@@ -1676,13 +1661,8 @@ static void copy_mem(uint64_t to, uint64_t from, uint32_t n)
 
 #ifdef USERDEBUG
 /* The panel as the bootloader left it (its logo), kept in free memory while the menu is on the screen. */
-#ifdef PANEL_PIXELS
-#define LOGO_AT		PANEL_BASE
-#define LOGO_SIZE	(4u * PANEL_PIXELS)
-#else
 #define LOGO_AT		FB_BASE
-#define LOGO_SIZE	(4u * FB_W * SCREEN_END)
-#endif
+#define LOGO_SIZE	(4u * FB_W * FB_H)
 
 static void logo_save(struct ctx *c, const struct boot_info *bi)
 {
@@ -2294,7 +2274,7 @@ fail:
 	say(c, "BOOTING THE MAIN ROM IN 20 S");
 #ifdef USERDEBUG
 	/* a failure already shows the reason in its card */
-	ui_text(0, 2140, "Starting Main ROM in 20 s", 3, UI_MUTED, UI_BG);
+	ui_text(0, UI_HINT, "Starting Main ROM in 20 s", 3, UI_MUTED, UI_BG);
 #endif
 	pause_for(20 * c->hz);
 }
