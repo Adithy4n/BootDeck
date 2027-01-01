@@ -1,0 +1,10 @@
+<!-- for themed icons: the system uses only the shape, so the lower layers are outlines with a gap -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="1536" android:viewportHeight="1536">
+    <path android:pathData="M768,481 L1071,636 L768,791 L465,636 Z" android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="38" android:strokeLineJoin="round" />
+    <path android:pathData="M478,770 L768,918 L1058,770" android:strokeColor="#FFFFFFFF" android:strokeWidth="64"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M478,914 L768,1062 L1058,914" android:strokeColor="#FFFFFFFF" android:strokeWidth="64"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

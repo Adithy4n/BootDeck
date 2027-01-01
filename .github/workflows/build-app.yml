@@ -1,0 +1,232 @@
+name: Build app (APK)
+
+on:
+  workflow_call:
+    inputs:
+      loader:       # userdebug: the ROM menu, then only the logo. eng: every log line on the screen
+        type: string
+        default: userdebug
+      device:       # which phone: all, sky or pipa (a folder in devices/)
+        type: string
+        default: all
+      tag:
+        type: string
+        required: true
+      release:      # release APK instead of a debug one
+        type: boolean
+        default: false
+      sign:
+        type: boolean
+        default: false
+      prebuilt:     # the caller already builds imgtool, ripper, lptools and skytool
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      loader:
+        description: 'Loader: userdebug = ROM menu, then only the logo; eng = full log on the screen'
+        required: true
+        type: choice
+        options:
+          - userdebug
+          - eng
+        default: userdebug
+      device:
+        description: 'Build for which phone?'
+        required: true
+        type: choice
+        options:
+          - all
+          - sky
+          - pipa
+        default: all
+      tag:
+        description: 'AOSP tag for imgtool and lptools'
+        required: true
+        default: 'android-16.0.0_r1'
+      release:
+        description: 'Release APK (not ticked = debug APK).'
+        type: boolean
+        default: false
+      sign:
+        description: 'Sign with my key (needs the KEYSTORE_* and KEY_* secrets)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  imgtool:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-imgtool.yml
+    with:
+      tag: ${{ inputs.tag }}
+  ripper:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-ripper.yml
+  skytool:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-skytool.yml
+    with:
+      loader: ${{ inputs.loader }}
+      device: ${{ inputs.device }}
+  lptools:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-lptools.yml
+    with:
+      tag: ${{ inputs.tag }}
+  init:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-init.yml
+    with:
+      tag: all      # the app carries every init
+      both: true
+  magisk:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-magisk.yml
+  # The merge tool does not wait for the other builders: they run beside them.
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # it holds the loader's own code, which differs per phone: app.sh takes the one for the phone
+      - name: Compile the device tree merge tool for ARM64
+        env:
+          DEVICE: ${{ inputs.device }}
+        run: |
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          L=third_party/libfdt
+          mkdir -p "$RUNNER_TEMP/native"
+          [ "$DEVICE" != all ] || DEVICE='*'
+          for d in devices/$DEVICE/; do
+            out=$RUNNER_TEMP/native/merge_dt_$(basename "$d")
+            "$TC/aarch64-linux-android29-clang" -static -O2 -w -I$L -Iloader -I"$d" \
+              tools/merge_dt.c loader/prepare.c loader/merge.c \
+              $L/fdt.c $L/fdt_ro.c $L/fdt_rw.c $L/fdt_wip.c $L/fdt_sw.c $L/fdt_overlay.c $L/fdt_strerror.c \
+              -o "$out"
+            "$TC/llvm-strip" "$out"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-native
+          path: ${{ runner.temp }}/native
+          if-no-files-found: error
+
+  app:
+    needs: [imgtool, ripper, skytool, lptools, init, native, magisk]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      APP: app   # "." when this folder is its own repo
+      APK: ${{ inputs.release && 'release' || 'debug' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with: { java-version: '17', distribution: 'temurin' }
+      # one cache per kind: only a release build downloads lint, and a cache that was found is never saved again
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-app-${{ env.APK }}-${{ hashFiles('app/*.gradle*', 'app/gradle/**', 'app/gradle.properties', 'kernelapp/*.gradle*', 'kernelapp/gradle.properties') }}
+      - uses: actions/download-artifact@v4
+        with: { name: imgtool, path: imgtool-bin }
+
+      - uses: actions/download-artifact@v4
+        with: { name: sky-ripper, path: ripper-bin }
+      - uses: actions/download-artifact@v4
+        with: { name: skytool, path: skytool-bin }
+      - uses: actions/download-artifact@v4
+        with: { name: lptools, path: lptools-bin }
+
+      - uses: actions/download-artifact@v4
+        with: { pattern: init-build-*, path: init-bin, merge-multiple: true }
+
+      - uses: actions/download-artifact@v4
+        with: { name: app-native, path: native-bin }
+
+      - uses: actions/download-artifact@v4
+        with: { name: sky-magisk-release, path: magisk-bin }
+
+      - name: Put the tools and scripts in the app
+        run: |
+          S=$APP/src/main/assets/sky
+          J=$APP/src/main/jniLibs/arm64-v8a
+          mkdir -p "$S" "$J"
+          cp "$APP"/sky/* "$S/"
+          # two first-stage inits per supported Android version; app.sh picks by the ROM's build ID
+          for t in 16.0.0_r1 16.0.0_r4 17.0.0_r1 17.0.0_r2; do
+            n=init-bin/init-patched-android-$t; l=init-bin/init-patched-debug-android-$t
+            for f in "$n" "$l"; do grep -q "sky: device setup failed" "$f" || { echo "missing or wrong: $f"; exit 1; }; done
+            grep -q "sky debug log" "$l" || { echo "no logger in $l"; exit 1; }
+            ! grep -q "sky debug log" "$n" || { echo "the normal init has the logger"; exit 1; }
+            cp "$n" "$S/init-patched-android-$t"; cp "$l" "$S/init-logging-android-$t"      # the names app.sh looks for
+          done
+          cp magisk-bin/sky-magisk-*.zip "$S/sky-magisk.zip"
+          unzip -p "$S/sky-magisk.zip" SKYMAGISK | grep -q "^sky-sandbox magisk 1 "
+          cp imgtool-bin/imgtool "$J/libimgtool.so"
+          cp ripper-bin/aera-otaripper "$J/libripper.so"
+          cp skytool-bin/skytool "$J/libskytool.so"
+          cp lptools-bin/lpmake "$J/liblpmake.so"
+          cp lptools-bin/lpunpack "$J/liblpunpack.so"
+          for f in native-bin/merge_dt_*; do cp "$f" "$J/libmergedt_${f##*_}.so"; done
+          chmod +x "$J"/*.so      # artifacts lose the execute bit
+
+      - name: Check the built binaries
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+          J=$APP/src/main/jniLibs/arm64-v8a
+          # skytool is linked against Android's libc, which this runner lacks, so it cannot start here: check the file
+          readelf -h $J/libskytool.so | grep -q AArch64
+          grep -q 'usage: skytool' $J/libskytool.so
+          # merge_dt is static: with no arguments it must start and print its usage (exit 2)
+          for f in $APP/src/main/jniLibs/arm64-v8a/libmergedt_*.so; do
+            rc=0; qemu-aarch64 $f || rc=$?; [ $rc = 2 ]
+          done
+
+      - name: Signing key
+        if: inputs.sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "KEYSTORE_BASE64 secret is missing"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/key.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/key.jks" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: cd "$APP" && chmod +x gradlew && "$GITHUB_WORKSPACE/.github/gradle.sh" "assemble${APK^}" --stacktrace --no-daemon
+
+      # the small app for inside the dualbooted ROM: one screen and skytool
+      - name: Build the BootDeck Kernel APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          J=kernelapp/src/main/jniLibs/arm64-v8a
+          mkdir -p "$J"
+          cp skytool-bin/skytool "$J/libskytool.so"
+          chmod +x "$J/libskytool.so"
+          cd "$APP" && "$GITHUB_WORKSPACE/.github/gradle.sh" -p ../kernelapp "assemble${APK^}" --stacktrace --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootdeck-${{ inputs.device != 'all' && format('{0}-', inputs.device) || '' }}${{ env.APK }}${{ inputs.loader == 'eng' && '-eng-loader' || '' }}
+          path: ${{ env.APP }}/build/outputs/apk/${{ env.APK }}/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootdeck-kernel-${{ inputs.device != 'all' && format('{0}-', inputs.device) || '' }}${{ env.APK }}
+          path: kernelapp/build/outputs/apk/${{ env.APK }}/*.apk
+          if-no-files-found: error

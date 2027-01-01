@@ -1,0 +1,13 @@
+Abandoned: from app/sky/app.sh and MainActivity.kt.
+
+if [ "$mode" = once ]; then
+    PY=$py sh "$here/boot_once.sh"
+    exit
+fi
+
+        box.addView(pill("Boot test ROM once", R.drawable.ic_rom, R.color.tonal, R.color.on_tonal) {
+            ask("Reboot into the test ROM now, for one boot only?\n\nThe next restart after that goes back to your main ROM. Tap Volume Up on the loader screen to cancel.\n\nNeeds loader B20 or newer. If the RAM note does not survive the reboot, your main ROM starts.\n\nWARNING: if the test ROM asks for a factory reset or wipe, NEVER accept: it can erase your REAL data.") {
+                job("Boot test ROM once") { sh("once", "-") }
+            }
+        }, size(52))
+

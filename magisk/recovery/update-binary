@@ -1,0 +1,132 @@
+#!/sbin/sh
+# Magisk for the TEST ROM only (sky, pipa). Patches /roms/test1/boot.img on cust. Never writes a partition
+# other than the cust filesystem, and never touches /data. Rename the zip to *uninstall* to undo.
+# The app runs its own copy of this file from the main ROM (SKY_APP=1): tools/magisk.sh. SKY_ROM=NAME picks the ROM.
+OUTFD=$2 ZIP=$3
+T=${SKY_TMP:-/tmp}/skymagisk
+ui() { if [ -n "$SKY_APP" ]; then echo "$1"; else echo -e "ui_print $1\nui_print" >> /proc/self/fd/$OUTFD; fi; }
+rom=${SKY_ROM:-rom}
+if [ "$rom" = rom ]; then romdir=test1; else romdir=$rom; fi
+mounted=
+done_() { cd /; [ -n "$mounted" ] && { rm -f $C/roms/$romdir/boot.img.new $C/roms/$romdir/boot.img.nomagisk.new $C/multiboot/boot.cfg.new; sync; umount $C; }; rm -rf $T; }
+die() { if [ -n "$SKY_APP" ]; then echo "STOP: $1"; else ui "! $1"; ui "! Stopped."; fi; done_; exit 1; }
+rm -rf $T; mkdir -p $T/w || die "no temp space"
+unzip -q -o "$ZIP" 'bin/*' -d $T || die "cannot unzip"
+chmod 755 $T/bin/*
+B=$T/bin BB=$T/bin/busybox
+case $(getprop ro.product.device) in sky|pipa) ;; *) die "this recovery does not report sky or pipa" ;; esac
+[ -z "$(getprop ro.boot.sky_loader)" ] || die "booted through the test entry; use the main recovery"
+
+C=${SKY_CUST:-$T/cust}
+if [ -z "$SKY_CUST" ]; then
+  mkdir -p $C
+  mount -t ext4 /dev/block/by-name/cust $C || die "cannot mount cust (unmount it in recovery first)"
+  mounted=1
+fi
+IMG=$C/roms/$romdir/boot.img CFG=$C/multiboot/boot.cfg BAK=$C/roms/$romdir/boot.img.nomagisk
+[ -f $IMG ] && [ -f $CFG ] || die "no test ROM on cust"
+[ "$($BB awk -v r=$rom '$1=="entry"{e=$2} e==r && $1=="sum_ramdisk"{n++} END{print n+0}' $CFG)" = 1 ] ||
+  die "expected one sum_ramdisk line for $rom in boot.cfg"
+
+u32() { $BB od -An -tu4 -j $2 -N 4 "$1" | $BB tr -d ' '; }
+up() { echo $(( ($1 + 4095) / 4096 * 4096 )); }
+sum() { # $1 image: the loader's ramdisk checksum
+  k=$(u32 $1 8); r=$(u32 $1 12)
+  $BB dd if=$1 bs=4096 skip=$(( 1 + $(up $k) / 4096 )) count=$(( $(up $r) / 4096 )) 2>/dev/null |
+    $BB head -c $r > $T/rd
+  $BB head -c $(( (4 - r % 4) % 4 )) /dev/zero >> $T/rd
+  $BB od -An -v -tu4 $T/rd | $BB awk '{for(i=1;i<=NF;i++) h=(h*31+$i)%4294967296} END{printf "%04X%04X", int(h/65536), h%65536}'
+}
+ksum() { $BB dd if=$1 bs=4096 skip=1 2>/dev/null | $BB head -c $2 | $BB md5sum; }
+install() { # $1 new image: both files are written and compared before either rename
+  s=$(sum $1)
+  # only in this ROM's entry: boot.cfg can hold several
+  $BB awk -v r=$rom -v s=$s '$1=="entry"{e=$2} e==r && $1=="sum_ramdisk"{print "  sum_ramdisk " s; next} {print}' $CFG > $T/boot.cfg
+  cp $1 $IMG.new && cmp -s $1 $IMG.new && cp $T/boot.cfg $CFG.new && cmp -s $T/boot.cfg $CFG.new ||
+    die "cannot write cust (full?); old files kept"
+  sync; mv $IMG.new $IMG && mv $CFG.new $CFG || die "rename failed; run again"
+}
+
+case "$($BB basename "$ZIP")" in *uninstall*)
+  [ -f $BAK ] || die "no saved copy"
+  # a kernel or init changed after Magisk went in is not in the saved copy
+  k=$(u32 $IMG 8)
+  [ "$k" = "$(u32 $BAK 8)" ] && [ "$(ksum $IMG $k)" = "$(ksum $BAK $k)" ] || die "the kernel changed since Magisk went in: flash the ROM again instead"
+  install $BAK; rm -f $BAK; ui "- Magisk removed from the test ROM"; done_; exit 0 ;;
+esac
+
+cp $B/magiskboot $B/magiskinit $B/magisk $B/init-ld $B/boot_patch.sh $B/util_functions.sh $T/w/
+cp $IMG $T/w/boot.img || die "cannot read the test boot.img"
+cd $T/w
+mb() { ./magiskboot "$@" >/dev/null 2>&1; }
+
+# the init under Magisk must be the sky init, with the main ROM protections
+mb unpack boot.img || die "cannot unpack boot.img"
+mb cpio ramdisk.cpio test; st=$?
+[ $st -le 1 ] || die "ramdisk patched by something unknown"
+[ $st = 1 ] && { mb cpio ramdisk.cpio restore || die "cannot undo old Magisk"; }
+clean=$st
+mb cpio ramdisk.cpio "extract init orig_init" || die "no /init"
+$BB grep -q "sky: device setup failed" orig_init || die "/init is not the sky init"
+$BB grep -q "/system/bin/init" orig_init || die "Magisk cannot hook this init"
+mb cpio ramdisk.cpio "extract system/etc/ramdisk/build.prop prop" &&
+  $BB grep -qx "ro.gsid.image_running=1" prop || die "lock screen protection missing: run Change init first"
+[ $st = 0 ] && { cp boot.img $BAK.new && mv $BAK.new $BAK || die "cannot save a copy on cust"; }
+[ $clean = 1 ] && { mb repack boot.img clean.img && mv clean.img boot.img || die "cannot rebuild a clean image"; }
+rm -f ramdisk.cpio kernel dtb orig_init prop
+
+
+ui "- Patching the test ROM's boot.img"
+(
+  export OUTFD BOOTMODE=false SOURCEDMODE=1 KEEPVERITY=true KEEPFORCEENCRYPT=true
+  export PATCHVBMETAFLAG=false RECOVERYMODE=false LEGACYSAR=false PREINITDEVICE=
+  . ./util_functions.sh
+  ui_print() { ui "$1"; }
+  abort() { ui "$1"; exit 1; }
+  dos2unix() { $BB tr -d '\r'; }
+  set -- boot.img
+  . ./boot_patch.sh
+) || die "Magisk's patcher failed; nothing written"
+[ -f new-boot.img ] || die "no patched image"
+
+# in rom, after boot, point real partitions at /dev/null (only names this phone has),
+# in every by-name folder: Magisk and others also reach them through bootdevice/ and platform/
+BN=${SKY_BYNAME:-/dev/block/by-name}
+DIRS=$BN
+if [ -z "$SKY_BYNAME" ]; then
+  for d in /dev/block/bootdevice/by-name /dev/block/platform/*/by-name /dev/block/platform/*/*/by-name; do
+    [ -d $d ] && DIRS="$DIRS $d"
+  done
+fi
+{ echo "on property:sys.boot_completed=1"
+  for n in boot init_boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor recovery \
+           xbl xbl_config abl tz hyp devcfg uefi aop keymaster cust super userdata metadata persist; do
+    for p in $n ${n}_a ${n}_b; do
+      [ -e $BN/$p ] || continue
+      for d in $DIRS; do
+        echo "    rm $d/$p"
+        echo "    symlink /dev/null $d/$p"
+      done
+    done
+  done; } > sky.rc
+$BB grep -q "by-name/boot_a$" sky.rc || die "cannot list the partitions; guard not built"
+rm -f ramdisk.cpio kernel dtb
+mb unpack new-boot.img && mb cpio ramdisk.cpio "add 0644 overlay.d/sky.rc sky.rc" &&
+  mb repack new-boot.img guarded.img && mv guarded.img new-boot.img || die "cannot add the guard"
+rm -f ramdisk.cpio kernel dtb
+
+# trim to header + kernel + ramdisk, drop the old signature
+end=$(( 4096 + $(up $(u32 new-boot.img 8)) + $(up $(u32 new-boot.img 12)) ))
+$BB dd if=new-boot.img of=out.img bs=4096 count=$(( end / 4096 )) 2>/dev/null
+$BB dd if=/dev/zero of=out.img bs=1 seek=1580 count=4 conv=notrunc 2>/dev/null
+k=$(u32 boot.img 8)
+[ "$(u32 out.img 8)" = "$k" ] || die "kernel size changed"
+$BB cmp -s -n $(( 4096 + k )) -i 4096 boot.img out.img 2>/dev/null ||
+  [ "$($BB dd if=boot.img bs=4096 skip=1 2>/dev/null | $BB head -c $k | $BB md5sum)" = \
+    "$($BB dd if=out.img bs=4096 skip=1 2>/dev/null | $BB head -c $k | $BB md5sum)" ] || die "kernel changed"
+install out.img
+ui "- CANCEL any \"additional setup\" prompt in rom."
+ui "- Done. Pick rom, then install the Magisk 31.1 app there."
+ui "- In rom NEVER use Direct Install or Restore Images."
+done_
+exit 0

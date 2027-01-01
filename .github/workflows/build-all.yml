@@ -1,0 +1,193 @@
+name: Build all
+
+on:
+  workflow_dispatch:
+    inputs:
+      loader:
+        description: 'Loader: userdebug = ROM menu, then only the logo; eng = full log on the screen'
+        required: true
+        type: choice
+        options:
+          - userdebug
+          - eng
+        default: userdebug
+      device:
+        description: 'Build for which phone?'
+        required: true
+        type: choice
+        options:
+          - all
+          - sky
+          - pipa
+        default: all
+      tag:
+        description: 'init version of the TEST ROM (all = 16, 16 QPR2, 17, 17 QPR2)'
+        required: true
+        type: choice
+        options:
+          - all
+          - android-16.0.0_r1   # 16
+          - android-16.0.0_r4   # 16 QPR2
+          - android-17.0.0_r1   # 17
+          - android-17.0.0_r2   # 17 QPR2
+        default: 'all'
+      erofs_tag:
+        description: 'erofs-utils tag'
+        required: true
+        default: 'v1.9.1'
+      lz4_tag:
+        description: 'lz4 tag'
+        required: true
+        default: 'v1.10.0'
+      apk:
+        description: 'Build the app (APK, needs root on the phone)'
+        type: boolean
+        default: false
+      release:
+        description: 'Release APK (not ticked = debug APK). With apk and sign: also a GitHub release'
+        type: boolean
+        default: false
+      sign:
+        description: 'Sign the APK with my key (KEYSTORE_* and KEY_* secrets)'
+        type: boolean
+        default: false
+      ssh:
+        description: 'SSH into a runner instead: nothing is built'
+        type: boolean
+        default: false
+      ssh_key:
+        description: 'Public key allowed to log in (empty = the SSH keys on your GitHub account)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  init:
+    if: ${{ !inputs.ssh }}
+    uses: ./.github/workflows/build-init.yml
+    with:
+      tag: ${{ inputs.apk && 'all' || inputs.tag }}   # the app carries every init
+      both: true
+  imgtool:
+    if: ${{ !inputs.ssh }}
+    uses: ./.github/workflows/build-imgtool.yml
+    with:
+      tag: android-16.0.0_r1
+  lptools:
+    if: ${{ !inputs.ssh }}
+    uses: ./.github/workflows/build-lptools.yml
+    with:
+      tag: android-16.0.0_r1
+  erofs:
+    if: ${{ !inputs.ssh }}
+    uses: ./.github/workflows/build-erofs.yml
+    with:
+      erofs_tag: ${{ inputs.erofs_tag }}
+      lz4_tag: ${{ inputs.lz4_tag }}
+  ripper:
+    if: ${{ !inputs.ssh }}
+    uses: ./.github/workflows/build-ripper.yml
+  skytool:
+    if: ${{ !inputs.ssh && inputs.apk }}
+    uses: ./.github/workflows/build-skytool.yml
+    with:
+      loader: ${{ inputs.loader }}
+      device: ${{ inputs.device }}
+  loader:
+    if: ${{ !inputs.ssh }}
+    uses: ./.github/workflows/build-loader.yml
+    with:
+      loader: ${{ inputs.loader }}
+      device: ${{ inputs.device }}
+  magisk:      # the full Magisk app for the dualbooted ROM, and the zip that goes into our app
+    if: ${{ !inputs.ssh && inputs.apk }}
+    uses: ./.github/workflows/build-magisk.yml
+  app:
+    if: ${{ !inputs.ssh && inputs.apk }}
+    needs: [imgtool, ripper, lptools, init, skytool, magisk]
+    uses: ./.github/workflows/build-app.yml
+    with:
+      loader: ${{ inputs.loader }}
+      device: ${{ inputs.device }}
+      tag: android-16.0.0_r1
+      release: ${{ inputs.release }}
+      sign: ${{ inputs.sign }}
+      prebuilt: true
+    secrets: inherit
+  # A runner to work on over SSH. The token is read-only and is not left in the checkout.
+  ssh:
+    if: ${{ inputs.ssh }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Start the SSH session
+        env:
+          SSH_KEY: ${{ inputs.ssh_key }}
+          VERSION: v0.41.1
+          SHA256: 3007d4ce09e9f70a390e1b52e5a0b591fc9fa473196ca76d8f72b5f1cd723b31
+          RELAY_CA: '@cert-authority uptermd.upterm.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICiecex8Dq718eSe1CCLgLvDmI7AagvCtax7brPFWkh4'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -o upterm.tar.gz \
+            "https://github.com/owenthereal/upterm/releases/download/$VERSION/upterm_linux_amd64.tar.gz"
+          echo "$SHA256  upterm.tar.gz" | sha256sum -c
+          mkdir -p upterm && tar xzf upterm.tar.gz -C upterm
+          sudo install -m 755 "$(find upterm -name upterm -type f | head -n 1)" /usr/local/bin/upterm
+          printf '%s\n' "$RELAY_CA" > known_hosts
+          if [ -n "$SSH_KEY" ]; then
+            printf '%s\n' "$SSH_KEY" > allowed_keys
+            ssh-keygen -lf allowed_keys      # stops here if it is not a public key
+            who=(--authorized-keys "$PWD/allowed_keys")
+          else
+            who=(--authorized-user "github:$GITHUB_ACTOR")
+          fi
+          cd "$GITHUB_WORKSPACE"
+          upterm host --detach --accept --full-access --name sky --join-timeout 20m \
+            --known-hosts "$RUNNER_TEMP/known_hosts" "${who[@]}" -o json -- bash > "$RUNNER_TEMP/session.json"
+          jq -r .sshCommand "$RUNNER_TEMP/session.json" | tee "$RUNNER_TEMP/ssh-command.txt"
+      # the log of a running job cannot be read with gh; an artifact can
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-command
+          path: ${{ runner.temp }}/ssh-command.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Wait until the session ends (type exit, or run "upterm session stop sky")
+        run: upterm session wait sky || true
+  # A GitHub release with both APKs. Only for signed release APKs: updates need the same key every time.
+  # The tag is versionName; if that release exists, its tag moves to this commit and its APKs
+  # are replaced (title, notes and pre-release mark stay). A new one is a pre-release: not proven on a phone yet (AGENTS.md).
+  publish:
+    if: ${{ !inputs.ssh && inputs.apk && inputs.release && inputs.sign }}
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { pattern: bootdeck-*, path: apks, merge-multiple: true }
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v=$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          [ -n "$v" ] || { echo "no versionName in app/build.gradle.kts"; exit 1; }
+          ls -l apks
+          if gh release view "v$v" >/dev/null 2>&1; then
+            # the tag first: if that is refused, the old APKs stay
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v$v" -f sha="$GITHUB_SHA" -F force=true --jq .object.sha
+            gh release upload "v$v" apks/*.apk --clobber
+            exit 0
+          fi
+          gh release create "v$v" apks/*.apk --target "$GITHUB_SHA" --title "BootDeck v$v" --generate-notes --prerelease

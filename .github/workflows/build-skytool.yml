@@ -1,0 +1,68 @@
+# The Rust tool: build on the PC, run the tests, then build for ARM64.
+name: Build skytool
+
+on:
+  workflow_call:
+    inputs:
+      loader:       # userdebug: the ROM menu, then only the logo. eng: every log line on the screen
+        type: string
+        default: userdebug
+      device:       # which phone: all, sky or pipa (a folder in devices/)
+        type: string
+        default: all
+  workflow_dispatch:
+    inputs:
+      loader:
+        description: 'Loader: userdebug = ROM menu, then only the logo; eng = full log on the screen'
+        required: true
+        type: choice
+        options:
+          - userdebug
+          - eng
+        default: userdebug
+      device:
+        description: 'Build for which phone?'
+        required: true
+        type: choice
+        options:
+          - all
+          - sky
+          - pipa
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+      - name: Build the loaders (they go into skytool)
+        env:
+          VARIANT: ${{ inputs.loader }}
+        run: PATH="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" sh loader/build_stub.sh
+      - name: Build and test on the PC
+        run: |
+          cargo build --manifest-path skytool/Cargo.toml --release --locked
+          SKYTOOL=$PWD/skytool/target/release/skytool sh tests/run.sh
+          cargo test --manifest-path skytool/Cargo.toml --locked
+      - name: Build for the phone
+        env:
+          SKY_DEVICE: ${{ inputs.device }}     # one phone: holds only its loader and refuses the others
+        run: |
+          NDK=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/aarch64-linux-android28-clang
+          export CC_aarch64_linux_android=$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
+          export AR_aarch64_linux_android=$NDK/llvm-ar
+          LZMA_API_STATIC=1 cargo build --manifest-path skytool/Cargo.toml --release --locked --target aarch64-linux-android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skytool
+          path: skytool/target/aarch64-linux-android/release/skytool
+          if-no-files-found: error

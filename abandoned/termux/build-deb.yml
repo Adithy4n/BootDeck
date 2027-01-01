@@ -1,0 +1,81 @@
+# Termux package (aarch64): imgtool, aera-otaripper, skytool and the phone scripts.
+name: Build Termux deb
+
+on:
+  workflow_call:
+    inputs:
+      device:       # which phone: all, sky or pipa (a folder in devices/)
+        type: string
+        default: all
+      tag:
+        type: string
+        required: true
+      prebuilt:     # the caller already builds imgtool, ripper, lptools and skytool
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Build for which phone?'
+        required: true
+        type: choice
+        options:
+          - all
+          - sky
+          - pipa
+        default: all
+      tag:
+        description: 'AOSP tag for imgtool and lptools'
+        required: true
+        default: 'android-16.0.0_r1'
+
+permissions:
+  contents: read
+
+jobs:
+  imgtool:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-imgtool.yml
+    with:
+      tag: ${{ inputs.tag }}
+  ripper:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-ripper.yml
+  skytool:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-skytool.yml
+    with:
+      device: ${{ inputs.device }}
+  lptools:
+    if: ${{ !inputs.prebuilt }}
+    uses: ./.github/workflows/build-lptools.yml
+    with:
+      tag: ${{ inputs.tag }}
+  deb:
+    needs: [imgtool, ripper, lptools, skytool]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: imgtool, path: imgtool-bin }
+      - uses: actions/download-artifact@v4
+        with: { name: sky-ripper, path: ripper-bin }
+      - uses: actions/download-artifact@v4
+        with: { name: lptools, path: lptools-bin }
+      - uses: actions/download-artifact@v4
+        with: { name: skytool, path: skytool-bin }
+      - name: Build the package
+        env:
+          DEVICE: ${{ inputs.device }}
+        run: |
+          export SKYTOOL_BIN=$PWD/skytool-bin/skytool
+          sh termux/build-deb.sh "0.1.$GITHUB_RUN_NUMBER" imgtool-bin/imgtool ripper-bin/aera-otaripper lptools-bin out
+          dpkg-deb --info out/*.deb
+          dpkg-deb --contents out/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sky-sandbox-termux-deb${{ inputs.device != 'all' && format('-{0}', inputs.device) || '' }}
+          path: out/*.deb
+          if-no-files-found: error

@@ -1,0 +1,340 @@
+diff --git a/app/apk/src/main/java/com/topjohnwu/magisk/ui/MainActivity.kt b/app/apk/src/main/java/com/topjohnwu/magisk/ui/MainActivity.kt
+index 9410192..e0b82c9 100644
+--- a/app/apk/src/main/java/com/topjohnwu/magisk/ui/MainActivity.kt
++++ b/app/apk/src/main/java/com/topjohnwu/magisk/ui/MainActivity.kt
+@@ -112,13 +112,6 @@ class MainActivity : ComponentActivity(), SplashScreenHost {
+     override fun onCreateUi(savedInstanceState: Bundle?) {
+         showUnsupportedMessage()
+ 
+-        // Only ask on startup, not every time the activity is recreated
+-        if (savedInstanceState == null && Config.checkUpdate) {
+-            extension.withPermission(Manifest.permission.POST_NOTIFICATIONS) {
+-                Config.checkUpdate = it
+-            }
+-        }
+-
+         val initialTab = getRequestedTab(intent) ?: Tab.HOME.ordinal
+ 
+         setContent {
+diff --git a/app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt b/app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt
+index 88fefc8..7b6791a 100644
+--- a/app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt
++++ b/app/apk/src/main/java/com/topjohnwu/magisk/ui/settings/SettingsScreen.kt
+@@ -315,58 +315,6 @@ private fun AppSettingsSection(
+         shape = RoundedCornerShape(20.dp),
+         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+     ) {
+-        // Update Channel
+-        SettingsDropdown(
+-            title = stringResource(CoreR.string.settings_update_channel_title),
+-            items = stringArrayResource(CoreR.array.update_channel).asList(),
+-            selectedIndex = uiState.selectedUpdateChannelIndex,
+-            onSelectedIndexChange = onUpdateChannelSelected
+-        )
+-
+-        // Update Channel URL (for custom channel)
+-        if (uiState.isCustomChannel) {
+-            HorizontalDivider(
+-                modifier = Modifier.padding(horizontal = 16.dp),
+-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+-            )
+-            SettingsArrow(
+-                title = stringResource(CoreR.string.settings_update_custom),
+-                summary = uiState.customChannelUrl.ifBlank { null },
+-                onClick = onOpenCustomUrlDialog
+-            )
+-        }
+-
+-        HorizontalDivider(
+-            modifier = Modifier.padding(horizontal = 16.dp),
+-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+-        )
+-
+-        // DoH Toggle
+-        SettingsSwitch(
+-            title = stringResource(CoreR.string.settings_doh_title),
+-            summary = stringResource(CoreR.string.settings_doh_description),
+-            checked = uiState.dohEnabled,
+-            onCheckedChange = onToggleDoh
+-        )
+-
+-        HorizontalDivider(
+-            modifier = Modifier.padding(horizontal = 16.dp),
+-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+-        )
+-
+-        // Update Checker
+-        SettingsSwitch(
+-            title = stringResource(CoreR.string.settings_check_update_title),
+-            summary = stringResource(CoreR.string.settings_check_update_summary),
+-            checked = uiState.checkUpdateEnabled,
+-            onCheckedChange = onToggleCheckUpdate
+-        )
+-
+-        HorizontalDivider(
+-            modifier = Modifier.padding(horizontal = 16.dp),
+-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+-        )
+-
+         // Download Path
+         SettingsArrow(
+             title = stringResource(CoreR.string.settings_download_path_title),
+diff --git a/app/core/src/main/AndroidManifest.xml b/app/core/src/main/AndroidManifest.xml
+index 600bf98..20912e9 100644
+--- a/app/core/src/main/AndroidManifest.xml
++++ b/app/core/src/main/AndroidManifest.xml
+@@ -3,8 +3,8 @@
+     xmlns:tools="http://schemas.android.com/tools"
+     android:installLocation="internalOnly">
+ 
+-    <uses-permission android:name="android.permission.INTERNET" />
+-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
++    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
++    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+diff --git a/app/core/src/main/java/com/topjohnwu/magisk/core/AppContext.kt b/app/core/src/main/java/com/topjohnwu/magisk/core/AppContext.kt
+index 73225ff..eb1a32d 100644
+--- a/app/core/src/main/java/com/topjohnwu/magisk/core/AppContext.kt
++++ b/app/core/src/main/java/com/topjohnwu/magisk/core/AppContext.kt
+@@ -12,7 +12,6 @@ import android.system.Os
+ import androidx.profileinstaller.ProfileInstaller
+ import com.topjohnwu.magisk.core.base.UntrackedActivity
+ import com.topjohnwu.magisk.core.utils.LocaleSetting
+-import com.topjohnwu.magisk.core.utils.NetworkObserver
+ import com.topjohnwu.magisk.core.utils.RootUtils
+ import com.topjohnwu.magisk.core.utils.ShellInit
+ import com.topjohnwu.superuser.Shell
+@@ -36,7 +35,6 @@ object AppContext : ContextWrapper(null),
+ 
+     private var ref = WeakReference<Activity>(null)
+     private lateinit var application: Application
+-    private lateinit var networkObserver: NetworkObserver
+ 
+     init {
+         // Always log full stack trace with Timber
+@@ -54,7 +52,6 @@ object AppContext : ContextWrapper(null),
+     }
+ 
+     override fun onActivityStarted(activity: Activity) {
+-        networkObserver.postCurrentState()
+     }
+ 
+     override fun onActivityResumed(activity: Activity) {
+@@ -94,7 +91,6 @@ object AppContext : ContextWrapper(null),
+         // Pre-heat the shell ASAP
+         Shell.getShell(null) {}
+ 
+-        networkObserver = NetworkObserver.init(this)
+         if (!BuildConfig.DEBUG) {
+             @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+             GlobalScope.launch(Dispatchers.IO) {
+diff --git a/app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt b/app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt
+index cde22fd..00a5789 100644
+--- a/app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt
++++ b/app/core/src/main/java/com/topjohnwu/magisk/core/Config.kt
+@@ -85,7 +85,7 @@ object Config : PreferenceConfig, DBConfig {
+     var themeOrdinal by preference(Key.THEME_ORDINAL, 0)
+     var colorMode by preference(Key.COLOR_MODE, ColorMode.MONET_SYSTEM.value)
+ 
+-    private var checkUpdatePrefs by preference(Key.CHECK_UPDATES, true)
++    private var checkUpdatePrefs by preference(Key.CHECK_UPDATES, false)
+     private var localePrefs by preference(Key.LOCALE, "")
+     var doh by preference(Key.DOH, false)
+     var updateChannel by preference(Key.RELEASE_CHANNEL, Value.DEFAULT_CHANNEL)
+diff --git a/app/core/src/main/java/com/topjohnwu/magisk/core/JobService.kt b/app/core/src/main/java/com/topjohnwu/magisk/core/JobService.kt
+index b350462..0c7fc6f 100644
+--- a/app/core/src/main/java/com/topjohnwu/magisk/core/JobService.kt
++++ b/app/core/src/main/java/com/topjohnwu/magisk/core/JobService.kt
+@@ -88,17 +88,8 @@ class JobService : BaseJobService() {
+     companion object {
+         fun schedule(context: Context) {
+             val scheduler = context.getSystemService<JobScheduler>() ?: return
+-            if (Config.checkUpdate) {
+-                val cmp = JobService::class.java.cmp(context.packageName)
+-                val info = JobInfo.Builder(Const.ID.CHECK_UPDATE_JOB_ID, cmp)
+-                    .setPeriodic(TimeUnit.HOURS.toMillis(12))
+-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+-                    .setRequiresDeviceIdle(true)
+-                    .build()
+-                scheduler.schedule(info)
+-            } else {
+-                scheduler.cancel(Const.ID.CHECK_UPDATE_JOB_ID)
+-            }
++            // sky fork: no update job; cancel one left by an earlier install
++            scheduler.cancel(Const.ID.CHECK_UPDATE_JOB_ID)
+         }
+     }
+ }
+diff --git a/app/core/src/main/java/com/topjohnwu/magisk/core/di/Networking.kt b/app/core/src/main/java/com/topjohnwu/magisk/core/di/Networking.kt
+index 1c262e1..cf52d4c 100644
+--- a/app/core/src/main/java/com/topjohnwu/magisk/core/di/Networking.kt
++++ b/app/core/src/main/java/com/topjohnwu/magisk/core/di/Networking.kt
+@@ -2,80 +2,18 @@ package com.topjohnwu.magisk.core.di
+ 
+ import android.content.Context
+ import com.squareup.moshi.Moshi
+-import com.topjohnwu.magisk.ProviderInstaller
+-import com.topjohnwu.magisk.core.BuildConfig
+-import com.topjohnwu.magisk.core.Config
+ import com.topjohnwu.magisk.core.model.DateTimeAdapter
+-import com.topjohnwu.magisk.core.utils.LocaleSetting
+-import okhttp3.Cache
+-import okhttp3.ConnectionSpec
+-import okhttp3.Dns
+-import okhttp3.HttpUrl.Companion.toHttpUrl
+ import okhttp3.OkHttpClient
+-import okhttp3.dnsoverhttps.DnsOverHttps
+-import okhttp3.logging.HttpLoggingInterceptor
+ import retrofit2.Retrofit
+ import retrofit2.converter.moshi.MoshiConverterFactory
+ import retrofit2.converter.scalars.ScalarsConverterFactory
+-import java.io.File
+-import java.net.InetAddress
+-import java.net.UnknownHostException
++import java.io.IOException
+ 
+-private class DnsResolver(client: OkHttpClient) : Dns {
+-
+-    private val doh by lazy {
+-        DnsOverHttps.Builder().client(client)
+-            .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+-            .bootstrapDnsHosts(listOf(
+-                InetAddress.getByName("162.159.36.1"),
+-                InetAddress.getByName("162.159.46.1"),
+-                InetAddress.getByName("1.1.1.1"),
+-                InetAddress.getByName("1.0.0.1"),
+-                InetAddress.getByName("2606:4700:4700::1111"),
+-                InetAddress.getByName("2606:4700:4700::1001"),
+-                InetAddress.getByName("2606:4700:4700::0064"),
+-                InetAddress.getByName("2606:4700:4700::6400")
+-            ))
+-            .resolvePrivateAddresses(true)  /* To make PublicSuffixDatabase never used */
+-            .build()
+-    }
+-
+-    override fun lookup(hostname: String): List<InetAddress> {
+-        if (Config.doh) {
+-            try {
+-                return doh.lookup(hostname)
+-            } catch (e: UnknownHostException) {}
+-        }
+-        return Dns.SYSTEM.lookup(hostname)
+-    }
+-}
+-
+-
+-fun createOkHttpClient(context: Context): OkHttpClient {
+-    val appCache = Cache(File(context.cacheDir, "okhttp"), 10 * 1024 * 1024)
+-    val builder = OkHttpClient.Builder().cache(appCache)
+-
+-    if (BuildConfig.DEBUG) {
+-        builder.addInterceptor(HttpLoggingInterceptor().apply {
+-            level = HttpLoggingInterceptor.Level.BASIC
+-        })
+-    } else {
+-        builder.connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+-    }
+-
+-    builder.dns(DnsResolver(builder.build()))
+-
+-    builder.addInterceptor { chain ->
+-        val request = chain.request().newBuilder()
+-        request.header("User-Agent", "Magisk/${BuildConfig.APP_VERSION_CODE}")
+-        request.header("Accept-Language", LocaleSetting.instance.currentLocale.toLanguageTag())
+-        chain.proceed(request.build())
+-    }
+-
+-    ProviderInstaller.install(context)
+-
+-    return builder.build()
+-}
++// sky fork: offline build. Every request is refused before any DNS lookup or socket.
++fun createOkHttpClient(context: Context): OkHttpClient =
++    OkHttpClient.Builder()
++        .addInterceptor { throw IOException("Networking is removed in this build") }
++        .build()
+ 
+ fun createMoshiConverterFactory(): MoshiConverterFactory {
+     val moshi = Moshi.Builder().add(DateTimeAdapter()).build()
+diff --git a/app/core/src/main/java/com/topjohnwu/magisk/core/utils/NetworkObserver.kt b/app/core/src/main/java/com/topjohnwu/magisk/core/utils/NetworkObserver.kt
+deleted file mode 100644
+index 2e0a839..0000000
+--- a/app/core/src/main/java/com/topjohnwu/magisk/core/utils/NetworkObserver.kt
++++ /dev/null
+@@ -1,74 +0,0 @@
+-package com.topjohnwu.magisk.core.utils
+-
+-import android.content.BroadcastReceiver
+-import android.content.Context
+-import android.content.Intent
+-import android.content.IntentFilter
+-import android.net.ConnectivityManager
+-import android.net.Network
+-import android.net.NetworkCapabilities
+-import android.net.NetworkRequest
+-import android.os.PowerManager
+-import androidx.collection.ArraySet
+-import androidx.core.content.getSystemService
+-import com.topjohnwu.magisk.core.Info
+-import com.topjohnwu.magisk.core.ktx.registerRuntimeReceiver
+-
+-class NetworkObserver(context: Context) {
+-    private val manager = context.getSystemService<ConnectivityManager>()!!
+-
+-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+-        private val activeList = ArraySet<Network>()
+-
+-        override fun onAvailable(network: Network) {
+-            activeList.add(network)
+-            postValue(true)
+-        }
+-        override fun onLost(network: Network) {
+-            activeList.remove(network)
+-            postValue(!activeList.isEmpty())
+-        }
+-    }
+-
+-    private val receiver = object : BroadcastReceiver() {
+-        private fun Context.isIdleMode(): Boolean {
+-            val pwm = getSystemService<PowerManager>() ?: return true
+-            val isIgnoringOptimizations = pwm.isIgnoringBatteryOptimizations(packageName)
+-            return pwm.isDeviceIdleMode && !isIgnoringOptimizations
+-        }
+-        override fun onReceive(context: Context, intent: Intent) {
+-            if (context.isIdleMode()) {
+-                postValue(false)
+-            } else {
+-                postCurrentState()
+-            }
+-        }
+-    }
+-
+-    init {
+-        val request = NetworkRequest.Builder()
+-            .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+-            .build()
+-        manager.registerNetworkCallback(request, networkCallback)
+-        val filter = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+-        context.applicationContext.registerRuntimeReceiver(receiver, filter)
+-    }
+-
+-    fun postCurrentState() {
+-        postValue(
+-            manager.getNetworkCapabilities(manager.activeNetwork)
+-                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+-        )
+-    }
+-
+-    private fun postValue(b: Boolean) {
+-        Info.resetUpdate()
+-        Info.isConnected.postValue(b)
+-    }
+-
+-    companion object {
+-        fun init(context: Context): NetworkObserver {
+-            return NetworkObserver(context).apply { postCurrentState() }
+-        }
+-    }
+-}

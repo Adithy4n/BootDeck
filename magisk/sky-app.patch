@@ -1,0 +1,124 @@
+diff --git a/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashScreen.kt b/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashScreen.kt
+index d2f10b3..5d35b0b 100644
+--- a/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashScreen.kt
++++ b/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashScreen.kt
+@@ -13,6 +13,15 @@ import androidx.compose.material3.TopAppBar
+ import androidx.compose.material3.TopAppBarDefaults
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.PasswordVisualTransformation
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.res.stringResource
+@@ -40,6 +49,30 @@ fun FlashScreen(
+         viewModel.saveLog()
+     }
+ 
++    val locked by viewModel.locked.collectAsStateWithLifecycle()
++    if (locked && !viewModel.isInterrupted) {
++        var pin by remember { mutableStateOf("") }
++        var wrong by remember { mutableStateOf(false) }
++        AlertDialog(
++            onDismissRequest = onBack,
++            title = { Text("Safety PIN") },
++            text = {
++                OutlinedTextField(
++                    value = pin,
++                    onValueChange = { pin = it; wrong = false },
++                    isError = wrong,
++                    singleLine = true,
++                    visualTransformation = PasswordVisualTransformation(),
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
++                )
++            },
++            confirmButton = {
++                TextButton(onClick = { wrong = !viewModel.enterPin(pin) }) { Text("OK") }
++            },
++            dismissButton = { TextButton(onClick = onBack) { Text("Cancel") } },
++        )
++    }
++
+     val exitConfirmDialog = rememberConfirmDialog(onConfirm = onBack)
+     val exitTitle = stringResource(CoreR.string.running_exit_title)
+     val exitMessage = stringResource(CoreR.string.running_exit_msg)
+diff --git a/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashViewModel.kt b/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashViewModel.kt
+index cef5585..22c62e4 100644
+--- a/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashViewModel.kt
++++ b/app/apk/src/main/java/com/topjohnwu/magisk/ui/flash/FlashViewModel.kt
+@@ -82,15 +82,28 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
+         }
+     }
+ 
++    // Flasher is off until the safety PIN is entered. Stops accidents only, not root.
++    private val pinOk = CompletableDeferred<Unit>()
++    private val _locked = MutableStateFlow(true)
++    val locked: StateFlow<Boolean> = _locked.asStateFlow()
++
++    fun enterPin(pin: String): Boolean {
++        if (pin != SAFETY_PIN) return false
++        _locked.value = false
++        pinOk.complete(Unit)
++        return true
++    }
++
+     // --- Actions ---
+ 
+     fun startFlashing() {
+-        savedState[KEY_STARTED] = true
+         val action = flashAction
+         val uri = flashUri
+         val usb = usbDevice
+ 
+         viewModelScope.launch {
++            pinOk.await()
++            savedState[KEY_STARTED] = true
+             when (action) {
+                 Const.Value.FLASH_ZIP -> {
+                     uri ?: return@launch
+@@ -214,6 +227,7 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
+     fun restartPressed() = reboot()
+ 
+     companion object {
++        private const val SAFETY_PIN = "676769"
+         private const val KEY_STARTED = "started"
+     }
+ }
+diff --git a/app/core/src/main/java/com/topjohnwu/magisk/core/tasks/MagiskInstaller.kt b/app/core/src/main/java/com/topjohnwu/magisk/core/tasks/MagiskInstaller.kt
+index 9c1284d..f139160 100644
+--- a/app/core/src/main/java/com/topjohnwu/magisk/core/tasks/MagiskInstaller.kt
++++ b/app/core/src/main/java/com/topjohnwu/magisk/core/tasks/MagiskInstaller.kt
+@@ -488,16 +488,21 @@ abstract class MagiskInstallImpl protected constructor(
+     protected suspend fun patchFile(file: Uri, usbDeviceName: String? = null) =
+         extractFiles() && processFile(file, usbDeviceName)
+ 
+-    protected suspend fun direct() = findImage() && extractFiles() && patchBoot() && flashBoot()
++    protected suspend fun direct() = blocked()
+ 
+-    protected suspend fun secondSlot() =
+-        findSecondary() && extractFiles() && patchBoot() && flashBoot() && postOTA()
++    protected suspend fun secondSlot() = blocked()
+ 
+     protected suspend fun fixEnv() = extractFiles() && "fix_env $installDir".sh().isSuccess
+ 
+-    protected fun restore() = findImage() && "restore_imgs $targetImage".sh().isSuccess
++    protected fun restore() = blocked()
+ 
+-    protected fun uninstall() = "run_uninstaller $AppApkPath".sh().isSuccess
++    protected fun uninstall() = blocked()
++
++    // sky test ROM build: the app never writes a boot partition
++    private fun blocked(): Boolean {
++        console.add("! Disabled in this build. Use the sky recovery zip.")
++        return false
++    }
+ 
+     @WorkerThread
+     protected abstract suspend fun operations(): Boolean

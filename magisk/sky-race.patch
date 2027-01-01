@@ -1,0 +1,34 @@
+diff --git a/native/src/core/build.rs b/native/src/core/build.rs
+index cdaefbb..f781818 100644
+--- a/native/src/core/build.rs
++++ b/native/src/core/build.rs
+@@ -1,3 +1,6 @@
++use std::path::Path;
++use std::{env, fs};
++
+ use pb_rs::ConfigBuilder;
+ use pb_rs::types::FileDescriptor;
+ 
+@@ -12,10 +15,13 @@ fn main() {
+ 
+     gen_cxx_binding("core-rs");
+ 
++    // Cargo runs this once per ABI, at the same time. Write to this ABI's own folder and move the finished files:
++    // written in place, another ABI's compiler could read a file that is still empty
++    let out = env::var("OUT_DIR").unwrap();
+     let cb = ConfigBuilder::new(
+         &["resetprop/proto/persistent_properties.proto"],
+         None,
+-        Some(&"resetprop/proto"),
++        Some(&out.as_str()),
+         &["."],
+     )
+     .unwrap();
+@@ -26,4 +32,7 @@ fn main() {
+             .build(),
+     )
+     .unwrap();
++    for f in ["persistent_properties.rs", "mod.rs"] {
++        fs::rename(Path::new(&out).join(f), Path::new("resetprop/proto").join(f)).unwrap();
++    }
+ }

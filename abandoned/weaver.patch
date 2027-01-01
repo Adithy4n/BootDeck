@@ -1,0 +1,212 @@
+diff -ruN a/app/sky/prop_guard.py b/app/sky/prop_guard.py
+--- a/app/sky/prop_guard.py	2026-12-29 12:32:50.399017296 +0000
++++ b/app/sky/prop_guard.py	2026-12-29 12:32:50.400569970 +0000
+@@ -2,25 +2,68 @@
+ """The test ROM must never ask KeyMint to delete all keys: that would take the main ROM's keys too.
+ usage: prop_guard.py check|fix DIR
+ vold calls deleteAllKeys on blank metadata only if the property below is true (unset means false).
+-check refuses any value that is not false; fix rewrites it to false. Init scripts may not name it at all."""
++check refuses any value that is not false; fix rewrites it to false. Init scripts may not name it at all.
++
++Weaver: its slots are shared with the main ROM, and the test ROM cannot see which ones the main ROM uses.
++check refuses a VINTF manifest that declares it; fix removes the declaration and the service."""
+ import os, re, sys
+ 
+ PROP = b"ro.crypto.metadata_init_delete_all_keys.enabled"
+ FALSE = (b"false", b"0", b"n", b"no", b"off")
+ LINE = re.compile(rb"^([ \t]*" + re.escape(PROP) + rb"[ \t]*\??=)[ \t]*([^\r\n]*)", re.M)
+ 
++WEAVER = b"android.hardware.weaver"
++COMMENT = re.compile(rb"<!--.*?-->", re.S)
++HAL = re.compile(rb"<hal\b[^>]*>(?:(?!</hal>).)*</hal>", re.S)
++NAME = re.compile(rb"<name>\s*" + re.escape(WEAVER) + rb"\s*</name>")
++
++def no_weaver_hal(data):
++    """A VINTF manifest without its Weaver entries. Other files come back unchanged."""
++    bare = COMMENT.sub(b"", data)
++    if b"<manifest" not in bare or not NAME.search(bare):
++        return data
++    out = HAL.sub(lambda m: b"" if NAME.search(m.group()) else m.group(), bare)
++    if NAME.search(out):
++        raise ValueError("cannot remove Weaver from a VINTF manifest")
++    return out
++
++def no_weaver_service(data):
++    """An init script without the services that have weaver in their name or path."""
++    out, skip = [], False
++    for line in data.splitlines(True):
++        words = line.split()
++        if words and words[0] in (b"service", b"on", b"import"):
++            skip = words[0] == b"service" and any(b"weaver" in w.lower() for w in words[1:3])
++        if not skip:
++            out.append(line)
++    return b"".join(out)
++
+ def guard(top, fix=False):
++    removed = []
+     def fail(error):
+         raise error
+     for root, _, files in os.walk(top, onerror=fail):
+         for name in files:
+             path = os.path.join(root, name)
+             # symlinks could point outside the image, at the running main ROM
+-            if os.path.islink(path) or not name.endswith((".prop", ".rc", "prop.default")):
++            if os.path.islink(path):
++                continue
++            if b"weaver" in os.fsencode(name).lower() and name.endswith((".apex", ".capex")):
++                raise ValueError("Weaver comes in an APEX, which cannot be edited: " + path)
++            if not name.endswith((".prop", ".rc", "prop.default", ".xml")):
+                 continue
+             with open(path, "rb") as f:
+                 data = f.read()
+-            if PROP not in data:
++            if name.endswith((".xml", ".rc")):
++                new = no_weaver_hal(data) if name.endswith(".xml") else no_weaver_service(data)
++                if new != data and fix:
++                    with open(path, "wb") as f:     # same inode: label and owner stay
++                        f.write(new)
++                    removed.append(os.path.relpath(path, top))
++                    data = new
++                elif new != data and name.endswith(".xml"):
++                    raise ValueError("the test ROM would use the main ROM's Weaver slots: " + path)
++            if name.endswith(".xml") or PROP not in data:
+                 continue
+             if name.endswith(".rc"):
+                 raise ValueError("an init script names %s: %s" % (PROP.decode(), path))
+@@ -31,6 +74,7 @@
+                 raise ValueError("%s would delete the main ROM's keys: %s" % (PROP.decode(), path))
+             with open(path, "wb") as f:     # same inode: label and owner stay
+                 f.write(LINE.sub(rb"\1false", data))
++    return removed
+ 
+ if __name__ == "__main__":
+     if len(sys.argv) != 3 or sys.argv[1] not in ("check", "fix"):
+diff -ruN a/app/sky/vendor_fix.py b/app/sky/vendor_fix.py
+--- a/app/sky/vendor_fix.py	2026-12-29 12:32:50.406711198 +0000
++++ b/app/sky/vendor_fix.py	2026-12-29 12:32:50.408235303 +0000
+@@ -83,6 +83,7 @@
+         restore(sys.argv[1], sys.argv[2])
+         check(sys.argv[1], sys.argv[2])
+         print("patched", *patch(sys.argv[2]))
+-        guard(sys.argv[2], fix=True)
++        for name in guard(sys.argv[2], fix=True):
++            print("removed Weaver from the test vendor:", name)
+     except (OSError, ValueError) as e:
+         sys.exit(f"STOP: {e}")
+diff -ruN a/tests/test_rip.py b/tests/test_rip.py
+--- a/tests/test_rip.py	2026-12-29 12:32:50.391565780 +0000
++++ b/tests/test_rip.py	2026-12-29 12:32:50.393100392 +0000
+@@ -91,4 +91,18 @@
+     assert not refused(d)
+     open(os.path.join(d, "a.rc"), "w").write("    setprop %s true\n" % name)
+     assert refused(d, fix=True)
++with tempfile.TemporaryDirectory() as d:
++    hal = lambda n: '<hal format="aidl"><name>android.hardware.%s</name><fqname>I/default</fqname></hal>' % n
++    m, rc, cm = (os.path.join(d, n) for n in ("manifest.xml", "w.rc", "matrix.xml"))
++    open(m, "w").write('<manifest version="1.0">%s%s</manifest>' % (hal("gatekeeper"), hal("weaver")))
++    open(rc, "w").write("service vendor.weaver /vendor/bin/hw/weaver\n    class hal\n\nservice other /bin/o\n    class hal\n")
++    matrix = "<compatibility-matrix>%s</compatibility-matrix>" % hal("weaver")
++    open(cm, "w").write(matrix)
++    assert refused(d)
++    assert sorted(guard(d, fix=True)) == ["manifest.xml", "w.rc"]
++    assert open(m).read() == '<manifest version="1.0">%s</manifest>' % hal("gatekeeper")
++    assert open(rc).read() == "service other /bin/o\n    class hal\n"
++    assert open(cm).read() == matrix and not refused(d) and guard(d, fix=True) == []
++    open(os.path.join(d, "x.weaver.apex"), "w").write("")
++    assert refused(d, fix=True)
+ print("rip: ok")
+diff -ruN a/tools/prop_guard.py b/tools/prop_guard.py
+--- a/tools/prop_guard.py	2026-12-29 12:32:50.374491715 +0000
++++ b/tools/prop_guard.py	2026-12-29 12:32:50.376083423 +0000
+@@ -2,25 +2,68 @@
+ """The test ROM must never ask KeyMint to delete all keys: that would take the main ROM's keys too.
+ usage: prop_guard.py check|fix DIR
+ vold calls deleteAllKeys on blank metadata only if the property below is true (unset means false).
+-check refuses any value that is not false; fix rewrites it to false. Init scripts may not name it at all."""
++check refuses any value that is not false; fix rewrites it to false. Init scripts may not name it at all.
++
++Weaver: its slots are shared with the main ROM, and the test ROM cannot see which ones the main ROM uses.
++check refuses a VINTF manifest that declares it; fix removes the declaration and the service."""
+ import os, re, sys
+ 
+ PROP = b"ro.crypto.metadata_init_delete_all_keys.enabled"
+ FALSE = (b"false", b"0", b"n", b"no", b"off")
+ LINE = re.compile(rb"^([ \t]*" + re.escape(PROP) + rb"[ \t]*\??=)[ \t]*([^\r\n]*)", re.M)
+ 
++WEAVER = b"android.hardware.weaver"
++COMMENT = re.compile(rb"<!--.*?-->", re.S)
++HAL = re.compile(rb"<hal\b[^>]*>(?:(?!</hal>).)*</hal>", re.S)
++NAME = re.compile(rb"<name>\s*" + re.escape(WEAVER) + rb"\s*</name>")
++
++def no_weaver_hal(data):
++    """A VINTF manifest without its Weaver entries. Other files come back unchanged."""
++    bare = COMMENT.sub(b"", data)
++    if b"<manifest" not in bare or not NAME.search(bare):
++        return data
++    out = HAL.sub(lambda m: b"" if NAME.search(m.group()) else m.group(), bare)
++    if NAME.search(out):
++        raise ValueError("cannot remove Weaver from a VINTF manifest")
++    return out
++
++def no_weaver_service(data):
++    """An init script without the services that have weaver in their name or path."""
++    out, skip = [], False
++    for line in data.splitlines(True):
++        words = line.split()
++        if words and words[0] in (b"service", b"on", b"import"):
++            skip = words[0] == b"service" and any(b"weaver" in w.lower() for w in words[1:3])
++        if not skip:
++            out.append(line)
++    return b"".join(out)
++
+ def guard(top, fix=False):
++    removed = []
+     def fail(error):
+         raise error
+     for root, _, files in os.walk(top, onerror=fail):
+         for name in files:
+             path = os.path.join(root, name)
+             # symlinks could point outside the image, at the running main ROM
+-            if os.path.islink(path) or not name.endswith((".prop", ".rc", "prop.default")):
++            if os.path.islink(path):
++                continue
++            if b"weaver" in os.fsencode(name).lower() and name.endswith((".apex", ".capex")):
++                raise ValueError("Weaver comes in an APEX, which cannot be edited: " + path)
++            if not name.endswith((".prop", ".rc", "prop.default", ".xml")):
+                 continue
+             with open(path, "rb") as f:
+                 data = f.read()
+-            if PROP not in data:
++            if name.endswith((".xml", ".rc")):
++                new = no_weaver_hal(data) if name.endswith(".xml") else no_weaver_service(data)
++                if new != data and fix:
++                    with open(path, "wb") as f:     # same inode: label and owner stay
++                        f.write(new)
++                    removed.append(os.path.relpath(path, top))
++                    data = new
++                elif new != data and name.endswith(".xml"):
++                    raise ValueError("the test ROM would use the main ROM's Weaver slots: " + path)
++            if name.endswith(".xml") or PROP not in data:
+                 continue
+             if name.endswith(".rc"):
+                 raise ValueError("an init script names %s: %s" % (PROP.decode(), path))
+@@ -31,6 +74,7 @@
+                 raise ValueError("%s would delete the main ROM's keys: %s" % (PROP.decode(), path))
+             with open(path, "wb") as f:     # same inode: label and owner stay
+                 f.write(LINE.sub(rb"\1false", data))
++    return removed
+ 
+ if __name__ == "__main__":
+     if len(sys.argv) != 3 or sys.argv[1] not in ("check", "fix"):
+diff -ruN a/tools/vendor_fix.py b/tools/vendor_fix.py
+--- a/tools/vendor_fix.py	2026-12-29 12:32:50.383385495 +0000
++++ b/tools/vendor_fix.py	2026-12-29 12:32:50.385163204 +0000
+@@ -83,6 +83,7 @@
+         restore(sys.argv[1], sys.argv[2])
+         check(sys.argv[1], sys.argv[2])
+         print("patched", *patch(sys.argv[2]))
+-        guard(sys.argv[2], fix=True)
++        for name in guard(sys.argv[2], fix=True):
++            print("removed Weaver from the test vendor:", name)
+     except (OSError, ValueError) as e:
+         sys.exit(f"STOP: {e}")

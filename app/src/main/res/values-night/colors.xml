@@ -1,0 +1,15 @@
+<resources>
+    <color name="bg">#101014</color>
+    <color name="on_bg">#F4F4F8</color>
+    <color name="muted">#A1A1B3</color>
+    <color name="primary">#C9A7FF</color>
+    <color name="on_primary">#24104A</color>
+    <color name="tonal">#262631</color>
+    <color name="on_tonal">#E4E4EE</color>
+    <color name="surface">#1C1C24</color>
+    <color name="outline">#343442</color>
+    <color name="danger">#FF7A85</color>
+    <color name="main">#8AB4FF</color>
+    <color name="ripple">#33FFFFFF</color>
+    <bool name="light_bars">false</bool>
+</resources>

@@ -1,0 +1,40 @@
+#!/system/bin/sh
+# Runs a sky-sandbox script installed by the Termux package.
+# usage: [SKY_ROM=NAME] sky-sandbox SCRIPT [ARGS]   (no arguments: list the scripts; NAME: which dualbooted ROM)
+export PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+export PATH="$PATH:$PREFIX/bin"
+share=${SKY_SHARE:-$PREFIX/share/sky-sandbox}
+[ -n "$SKYTOOL" ] || SKYTOOL=$PREFIX/bin/skytool
+export SKYTOOL SKY_REPO="${SKY_REPO:-$share}"
+# the old script names; skytool runs them
+scripts="collect_dt fit_boot kernel_flash make_super permissive pick_init prepare_dtb prop_guard rom_dtb \
+rom_fstab rom_info sky_dm sky_rip sum1mb sums trim_dt unloader vbinfo vendor_fix vendor_log patch_init \
+patch_ramdisk sky_fstab strip_bootconfig"
+
+if [ $# = 0 ]; then
+    echo "usage: sky-sandbox SCRIPT [ARGS]"
+    for s in $scripts; do echo "$s.py"; done
+    cd "$share" && ls tools/*.sh | sed 's|.*/||'
+    exit 0
+fi
+name=$1; shift
+for s in $scripts; do
+    [ "$name" = "$s.py" ] || continue
+    case $s in
+        sky_dm) c=dm ;;
+        unloader) c=unloader; [ $# != 0 ] || set -- "$HOME/slot.img" "$HOME/boot.img" "$HOME/boot_now.img" ;;
+        *) c=$(echo "$s" | tr _ -) ;;
+    esac
+    exec "$SKYTOOL" "$c" "$@"
+done
+case $name in */*) ;; *.sh)
+    f=$share/tools/$name
+    if [ -f "$f" ]; then
+        case $(head -n 1 "$f") in
+            *bash) exec bash "$f" "$@" ;;
+            *) exec sh "$f" "$@" ;;
+        esac
+    fi ;;
+esac
+echo "STOP: no script named $name"
+exit 1

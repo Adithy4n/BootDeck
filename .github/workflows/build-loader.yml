@@ -1,0 +1,79 @@
+name: Build loader (NDK)
+
+on:
+  workflow_call:
+    inputs:
+      loader:       # userdebug: the ROM menu, then only the logo. eng: every log line on the screen
+        type: string
+        default: userdebug
+      device:       # which phone: all, sky or pipa (a folder in devices/)
+        type: string
+        default: all
+  workflow_dispatch:
+    inputs:
+      loader:
+        description: 'Loader: userdebug = ROM menu, then only the logo; eng = full log on the screen'
+        required: true
+        type: choice
+        options:
+          - userdebug
+          - eng
+        default: userdebug
+      device:
+        description: 'Build for which phone?'
+        required: true
+        type: choice
+        options:
+          - all
+          - sky
+          - pipa
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up ccache
+        run: |
+          command -v ccache >/dev/null || { sudo apt-get update && sudo apt-get install -y ccache; }
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-loader-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-loader-
+
+      - name: Build stub
+        run: |
+          export PATH="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          VARIANT=${{ inputs.loader }} CC="ccache clang" sh loader/build_stub.sh      # every phone: skytool and the tests need them all
+      - name: PC tests (skytool is built with the new stub)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          sh tests/run.sh
+      - name: ccache results
+        if: always()
+        run: ccache -s
+
+      # NAME/stub.bin: unpack over devices/
+      - name: Collect the loaders
+        env:
+          DEVICE: ${{ inputs.device }}
+        run: |
+          [ "$DEVICE" != all ] || DEVICE='*'
+          mkdir "$RUNNER_TEMP/loader"
+          cd devices && cp --parents $DEVICE/stub.bin "$RUNNER_TEMP/loader/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loader
+          path: ${{ runner.temp }}/loader
+          if-no-files-found: error

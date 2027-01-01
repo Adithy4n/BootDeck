@@ -1,0 +1,405 @@
+# First-stage init from AOSP with skytool patch-init applied. First stage was seen working on sky (AGENTS.md, State).
+# For test ramdisks only. Stubs (written by one step) replace parts of AOSP.
+name: Build first-stage init (NDK)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      debug:
+        type: boolean
+        default: false
+      both:           # the normal and the logging init
+        type: boolean
+        default: false
+      unstripped:     # keep symbols in the logging init
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'init version (all = 16, 16 QPR2, 17, 17 QPR2)'
+        required: true
+        type: choice
+        options:
+          - all
+          - android-16.0.0_r1   # 16
+          - android-16.0.0_r4   # 16 QPR2
+          - android-17.0.0_r1   # 17
+          - android-17.0.0_r2   # 17 QPR2
+        default: 'all'
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.list.outputs.tags }}
+      kinds: ${{ steps.list.outputs.kinds }}
+    steps:
+      - id: list
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          # 16, 16 QPR2, 17, 17 QPR2
+          if [ "$TAG" = all ]; then
+            tags='["android-16.0.0_r1","android-16.0.0_r4","android-17.0.0_r1","android-17.0.0_r2"]'
+          else
+            tags=$(jq -cn --arg t "$TAG" '[$t]')
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo 'kinds=${{ inputs.both && '["","-debug"]' || inputs.debug && '["-debug"]' || '[""]' }}' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      # The image tools are built from Android 16. Stop here if an init version changed the format.
+      - name: Check the partition format against the image tools
+        env:
+          TAGS: ${{ steps.list.outputs.tags }}
+        run: sh tools/check_lp_version.sh android-16.0.0_r1 $(echo "$TAGS" | jq -r '.[]')
+
+  build:
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.versions.outputs.tags) }}
+        kind: ${{ fromJSON(needs.versions.outputs.kinds) }}
+    env:
+      TAG: ${{ matrix.tag }}
+      SUFFIX: ${{ matrix.kind }}     # -debug: the logging init
+      UNSTRIPPED: ${{ matrix.kind && inputs.unstripped && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up ccache
+        run: |
+          command -v ccache >/dev/null || { sudo apt-get update && sudo apt-get install -y ccache; }
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-init-${{ matrix.tag }}${{ matrix.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-init-${{ matrix.tag }}${{ matrix.kind }}-
+
+      - name: Show tag
+        run: echo "Building AOSP tag $TAG"
+
+      - name: Write build stubs (replace parts of AOSP we do not build)
+        run: |
+          mkdir -p "$RUNNER_TEMP/stubs/include/"{android,libsnapshot,unwindstack}
+          cd "$RUNNER_TEMP/stubs"
+          cat > include/libsnapshot/snapshot.h <<'EOF'
+          // STUB. Single-slot test system: no snapshots.
+          #pragma once
+          #include <stdlib.h>
+          #include <functional>
+          #include <memory>
+          #include <string>
+          #include <liblp/liblp.h>
+
+          namespace android {
+          namespace snapshot {
+
+          enum class SnapshotDriver { DM_SNAPSHOT, DM_USER };
+
+          class SnapshotManager {
+            public:
+              static bool IsSnapshotManagerNeeded() { return false; }
+              template <class F>
+              static bool MapTempOtaMetadataPartitionIfNeeded(const F&) { return true; }
+              static std::unique_ptr<SnapshotManager> NewForFirstStageMount() { return nullptr; }
+              bool NeedSnapshotsInFirstStageMount() { return false; }
+              bool IsSnapuserdRequired() { return false; }
+              bool UpdateUsesUblk() { return false; }
+              void SetUeventRegenCallback(std::function<bool(const std::string&)>) {}
+              bool CreateLogicalAndSnapshotPartitions(const std::string&) { abort(); }
+          };
+
+          }  // namespace snapshot
+          }  // namespace android
+          EOF
+          # Generated flag header (Android 17).
+          cat > include/com_android_apex_flags.h <<'EOF'
+          // STUB.
+          #pragma once
+          namespace com::android::apex::flags { constexpr bool mount_before_data() { return false; } }
+          EOF
+          # Generated flag header (Android 17 libfs_avb). false = no dm-verity tasklet option.
+          cat > include/com_android_libdm.h <<'EOF'
+          // STUB.
+          #pragma once
+          namespace com::android::libdm { constexpr bool dm_verity_verify_in_tasklet() { return false; } }
+          EOF
+          cat > snapuserd_transition.h <<'EOF'
+          // STUB copied over init/snapuserd_transition.h by the workflow.
+          #pragma once
+          #include <stdlib.h>
+          #include <libsnapshot/snapshot.h>
+          // Android 17 QPR2 renamed block_dev_initializer to first_stage_device_initializer.
+          #if __has_include("block_dev_initializer.h")
+          #include "block_dev_initializer.h"
+          #else
+          #include "first_stage_device_initializer.h"
+          #endif
+
+          namespace android {
+          namespace init {
+
+          // Variadic: the parameters differ between Android versions.
+          template <class... A> void LaunchFirstStageSnapuserd(A...) { abort(); }
+          template <class... A> void SaveRamdiskPathToSnapuserd(A...) { abort(); }
+          template <class... A> void CleanupSnapuserdSocket(A...) { abort(); }
+          template <class... A> bool IsFirstStageSnapuserdRunning(A...) { return false; }
+
+          }  // namespace init
+          }  // namespace android
+          EOF
+          cat > include/android/avf_cc_flags.h <<'EOF'
+          // STUB for the generated header. AVF (virtual machines) is not used.
+          #pragma once
+          namespace android {
+          namespace virtualization {
+          inline bool IsOpenDiceChangesFlagEnabled() { return false; }
+          }  // namespace virtualization
+          }  // namespace android
+          EOF
+          cat > include/unwindstack/AndroidUnwinder.h <<'EOF'
+          // STUB: init's crash handler logs no backtrace.
+          #pragma once
+          #include <string>
+          #include <vector>
+          namespace unwindstack {
+          struct FrameData {};
+          struct AndroidUnwinderData {
+              std::vector<FrameData> frames;
+              std::string GetErrorString() const { return "no unwinder in this build"; }
+          };
+          class AndroidLocalUnwinder {
+            public:
+              bool Unwind(AndroidUnwinderData&) { return false; }
+              std::string FormatFrame(const FrameData&) { return {}; }
+          };
+          }  // namespace unwindstack
+          EOF
+          cat > selinux_stubs.cpp <<'EOF'
+          // STUB: first stage runs before any SELinux policy is loaded.
+          #include <errno.h>
+          #include <selinux/android.h>
+          #include <selinux/selinux.h>
+          #include <string>
+          #include <vector>
+          #include "selabel.h"
+
+          extern "C" {
+          void freecon(char*) {}
+          int getfilecon(const char*, char**) { errno = ENOTSUP; return -1; }
+          int lgetfilecon(const char*, char**) { errno = ENOTSUP; return -1; }
+          int lsetfilecon(const char*, const char*) { errno = ENOTSUP; return -1; }
+          int setfscreatecon(const char*) { return 0; }
+          int setsockcreatecon(const char*) { return 0; }
+          int selinux_android_restorecon(const char*, unsigned int) { return 0; }
+          }
+
+          namespace android {
+          namespace init {
+          // AOSP with no policy loaded: success with an empty context. false = init makes no device nodes.
+          bool SelabelLookupFileContext(const std::string&, int, std::string* result) {
+              result->clear();
+              return true;
+          }
+          bool SelabelLookupFileContextBestMatch(const std::string&, const std::vector<std::string>&, int,
+                                                 std::string* result) {
+              result->clear();
+              return true;
+          }
+          }  // namespace init
+          }  // namespace android
+          EOF
+
+      - name: Fetch only the needed AOSP sources
+        run: |
+          mkdir -p "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
+          get() {
+            name=$1; path=$2; shift 2
+            git clone -q --depth 1 --branch "$TAG" --filter=blob:none --sparse \
+              "https://android.googlesource.com/$path" "$name"
+            if [ $# -gt 0 ]; then git -C "$name" sparse-checkout set "$@"
+            else git -C "$name" sparse-checkout disable; fi
+          }
+          get core platform/system/core init fs_mgr libsparse libcutils libmodprobe libutils/include
+          # Android 17 moved fs_mgr out of system/core into its own project
+          if [ ! -d core/fs_mgr ]; then
+            git clone -q --depth 1 --branch "$TAG" https://android.googlesource.com/platform/system/fs/fs_mgr core/fs_mgr
+          fi
+          get libbase platform/system/libbase
+          get logging platform/system/logging liblog logwrapper
+          get extras platform/system/extras ext4_utils libfec libfscrypt
+          get gsid platform/system/gsid include
+          get e2fsprogs platform/external/e2fsprogs lib
+          get fmtlib platform/external/fmtlib
+          get avb platform/external/avb
+          get selinux platform/external/selinux libselinux/include
+          get recovery platform/bootable/recovery bootloader_message
+          get libcap platform/external/libcap
+          # Newer libavb (Android 17) has ML-DSA signatures, which need a newer BoringSSL.
+          BSSL=0.20250114.0
+          [ -f avb/libavb/avb_mldsa.c ] && BSSL=0.20260508.0
+          echo "BoringSSL $BSSL"
+          git clone -q --depth 1 --branch "$BSSL" https://github.com/google/boringssl boringssl
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Build the loaders (they go into skytool)
+        run: PATH="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" sh loader/build_stub.sh
+
+      - name: Patch init for the test ROM
+        run: |
+          cargo run --release --manifest-path "$GITHUB_WORKSPACE/skytool/Cargo.toml" -- \
+            patch-init ${SUFFIX:+--debug-log} "$RUNNER_TEMP/src/core"
+
+      - name: Compile and link
+        run: |
+          set +e
+          S=$RUNNER_TEMP/src
+          O=$RUNNER_TEMP/obj
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          # API 36: init uses sig2str. The binary is static, so it needs no newer libc on the phone.
+          CXX="ccache $TC/aarch64-linux-android36-clang++"
+          CC="ccache $TC/aarch64-linux-android36-clang"
+          LOG=$GITHUB_WORKSPACE/build.log
+          mkdir -p "$O/uuid"; : > "$LOG"
+
+          cmake -S "$S/boringssl" -B "$O/ssl" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-36 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$O/ssl" --target crypto -j"$(nproc)"
+
+          STUBS=$RUNNER_TEMP/stubs
+          cp "$STUBS/snapuserd_transition.h" "$S/core/init/snapuserd_transition.h"
+
+          # Android 17's libbase needs C++23
+          STD=gnu++20
+          grep -q resize_and_overwrite "$S/libbase/file.cpp" && STD=gnu++2b
+          FLAGS="-w -std=$STD -O2 -ferror-limit=30 -DFMT_HEADER_ONLY -D_FILE_OFFSET_BITS=64"
+          FLAGS="$FLAGS -DALLOW_FIRST_STAGE_CONSOLE=0 -DALLOW_LOCAL_PROP_OVERRIDE=0 -DALLOW_PERMISSIVE_SELINUX=0"
+          FLAGS="$FLAGS -DREBOOT_BOOTLOADER_ON_PANIC=1 -DWORLD_WRITABLE_KMSG=0 -DDUMP_ON_UMOUNT_FAILURE=0"
+          FLAGS="$FLAGS -DSHUTDOWN_ZERO_TIMEOUT=0 -DLOG_UEVENTS=0"
+          # Stubs come first so they win over the AOSP headers.
+          FLAGS="$FLAGS -I$STUBS/include -I$S/extras/libfscrypt/include -I$S/logging/logwrapper/include -I$S/libcap/libcap/include"
+          # AOSP keeps libavb's hash code in one of these folders.
+          for h in boringssl sha; do [ -f "$S/avb/libavb/$h/avb_crypto_ops_impl.h" ] && break; done
+          # libavb is C and refuses to build without AVB_COMPILATION.
+          CFLAGS="-w -std=gnu99 -O2 -ferror-limit=30 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DAVB_COMPILATION -I$S/avb -I$S/avb/libavb/$h -I$S/boringssl/include -I$S/libcap/libcap/include"
+          for d in core/init core/fs_mgr core/fs_mgr/include core/fs_mgr/include_fstab core/fs_mgr/libfstab/include \
+                   core/fs_mgr/libfiemap/include core/fs_mgr/libdm/include core/fs_mgr/liblp/include \
+                   core/fs_mgr/libfs_avb/include core/fs_mgr/libsnapshot/include core/fs_mgr/libstorage_literals \
+                   core/libsparse/include core/libcutils/include core/libutils/include core/libmodprobe/include \
+                   libbase/include extras/ext4_utils/include extras/libfec/include e2fsprogs/lib gsid/include \
+                   fmtlib/include boringssl/include avb selinux/libselinux/include \
+                   recovery/bootloader_message/include; do
+            FLAGS="$FLAGS -I$S/$d"
+          done
+          FLAGS="$FLAGS -idirafter $S/logging/liblog/include"
+
+          lib() {
+            name=$1; dir=$2; shift 2
+            mkdir -p "$O/$name"
+            for f in "$@"; do
+              echo "== $dir/$f" >> "$LOG"
+              case $f in
+                *.c) $CC $CFLAGS -c "$S/$dir/$f" -o "$O/$name/${f%.*}.o" 2>> "$LOG" ;;
+                *)   $CXX $FLAGS -c "$S/$dir/$f" -o "$O/$name/${f%.*}.o" 2>> "$LOG" ;;
+              esac || echo "FAILED $dir/$f" >> "$LOG"
+            done
+            $TC/llvm-ar rcs "$O/lib$name.a" "$O/$name"/*.o
+          }
+          srcs() {
+            (cd "$S/$1" && ls *.cpp *.c 2>/dev/null | grep -Ev "test|fuzz|bench|windows|$2")
+          }
+
+          lib init core/init first_stage_main.cpp first_stage_init.cpp first_stage_mount.cpp \
+            first_stage_console.cpp devices.cpp reboot_utils.cpp \
+            switch_root.cpp uevent_listener.cpp util.cpp \
+            $(cd "$S/core/init" && ls block_dev_initializer.cpp first_stage_device_initializer.cpp \
+              first_stage_mount_android.cpp ota_utils.cpp 2>/dev/null)
+          lib modprobe core/libmodprobe $(srcs core/libmodprobe 'test')
+          lib fiemap core/fs_mgr/libfiemap $(srcs core/fs_mgr/libfiemap 'binder')
+          lib dm core/fs_mgr/libdm $(srcs core/fs_mgr/libdm 'dmctl')
+          lib lp core/fs_mgr/liblp $(srcs core/fs_mgr/liblp 'device_')
+          lib fsmgr core/fs_mgr $(srcs core/fs_mgr 'vendor_overlay|remount')
+          lib fstab core/fs_mgr/libfstab $(srcs core/fs_mgr/libfstab 'fuzz')
+          lib fsavb core/fs_mgr/libfs_avb $(srcs core/fs_mgr/libfs_avb 'fuzz')
+          lib avb avb/libavb $(srcs avb/libavb 'fuzz')
+          lib avbhash avb/libavb/$h $(srcs avb/libavb/$h 'fuzz')
+          # libcap.h needs a generated header. Only the capability count is used by the files built here.
+          H=$S/libcap/libcap/include/uapi/linux/capability.h
+          last=$(awk '$1=="#define" && $2=="CAP_LAST_CAP" {print $3}' "$H")
+          num=$(awk -v n="$last" '$1=="#define" && $2==n {print $3}' "$H")
+          mkdir -p "$O/capgen"
+          echo "#define __CAP_BITS $((num + 1))" > "$O/capgen/cap_names.h"
+          CFLAGS="$CFLAGS -I$O/capgen"
+          lib cap libcap/libcap cap_alloc.c cap_flag.c cap_proc.c \
+            $(cd "$S/libcap/libcap" && ls cap_syscalls.c 2>/dev/null)
+          lib ext4 extras/ext4_utils ext4_utils.cpp wipe.cpp ext4_sb.cpp
+          lib sparse core/libsparse $(srcs core/libsparse 'simg|img2|append2')
+          lib base libbase $(srcs libbase 'errors_windows|utf8')
+          lib gsi gsid libgsi.cpp
+          lib cutils core/libcutils android_get_control_file.cpp android_reboot.cpp \
+            uevent.cpp klog.cpp properties.cpp partition_utils.cpp
+          lib fscrypt extras/libfscrypt fscrypt.cpp
+          lib logwrap logging/logwrapper logwrap.cpp
+          lib boot recovery/bootloader_message bootloader_message.cpp
+          FLAGS="$FLAGS -I$S/logging/liblog/include -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__" \
+            lib log logging/liblog log_event_list.cpp log_event_write.cpp logger_name.cpp logger_read.cpp \
+            logger_write.cpp properties.cpp log_time.cpp pmsg_reader.cpp pmsg_writer.cpp \
+            logd_reader.cpp logd_writer.cpp
+          for f in clear compare copy gen_uuid isnull pack parse unpack unparse uuid_time; do
+            $CC -w -O2 -I"$S/e2fsprogs/lib" -include sys/types.h \
+              -DHAVE_UNISTD_H -DHAVE_STDLIB_H -DHAVE_SYS_IOCTL_H -DHAVE_SYS_TIME_H \
+              -c "$S/e2fsprogs/lib/uuid/$f.c" -o "$O/uuid/$f.o" 2>> "$LOG"
+          done
+          $TC/llvm-ar rcs "$O/libuuid.a" "$O/uuid"/*.o
+
+          echo "== selinux_stubs.cpp" >> "$LOG"
+          mkdir -p "$O/stubs"
+          $CXX $FLAGS -c "$STUBS/selinux_stubs.cpp" -o "$O/stubs/selinux_stubs.o" 2>> "$LOG" \
+            || echo "FAILED selinux_stubs.cpp" >> "$LOG"
+
+          echo "== link" >> "$LOG"
+          $CXX -Wl,--start-group "$O"/init/*.o "$O"/stubs/*.o "$O"/lib*.a "$O/ssl/libcrypto.a" \
+            -Wl,--end-group -static -lz -o "$GITHUB_WORKSPACE/init-patched" 2>> "$LOG"
+
+          if [ -f "$GITHUB_WORKSPACE/init-patched" ]; then
+            if [ -z "$UNSTRIPPED" ]; then
+              "$TC/llvm-strip" "$GITHUB_WORKSPACE/init-patched" || exit 1
+            fi
+            cp "$GITHUB_WORKSPACE/init-patched" "$GITHUB_WORKSPACE/init-patched$SUFFIX-$TAG"
+            ls -l "$GITHUB_WORKSPACE/init-patched"
+          fi
+
+          echo "----- failed files -----"; grep '^FAILED' "$LOG"
+          echo "----- first errors -----"; grep -E 'error:|undefined symbol' "$LOG" | sort -u | head -80
+          if grep -q '^FAILED' "$LOG" || [ ! -f "$GITHUB_WORKSPACE/init-patched" ]; then exit 1; fi
+
+      - name: ccache results
+        if: always()
+        run: ccache -s
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: init-build${{ env.SUFFIX }}-${{ matrix.tag }}
+          path: |
+            build.log
+            init-patched${{ env.SUFFIX }}-${{ matrix.tag }}

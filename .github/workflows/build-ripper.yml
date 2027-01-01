@@ -1,0 +1,41 @@
+# otaripper (AERA 3.5.0 base) with BootDeck changes: writes only sky_*_a devices and reads them back.
+name: Build ripper (ARM64)
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+      # Rust: ccache does not cache rustc, so keep Cargo's downloads and build output instead.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ripper/source/target
+          key: cargo-ripper-${{ hashFiles('ripper/source/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: cargo-ripper-${{ hashFiles('ripper/source/Cargo.lock') }}-
+
+      - name: PC tests
+        run: cargo test --manifest-path ripper/source/Cargo.toml --locked --no-default-features
+      - name: Build
+        run: |
+          cargo fetch --manifest-path ripper/source/Cargo.toml --locked
+          ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME bash ripper/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sky-ripper
+          path: ripper/prebuilt/arm64/aera-otaripper
+          if-no-files-found: error

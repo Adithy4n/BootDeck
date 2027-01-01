@@ -1,0 +1,18 @@
+# build output
+target/
+build/
+.gradle/
+local.properties
+/ripper/prebuilt/
+/out/
+
+# the loaders: loader/build_stub.sh makes them, CI builds them into skytool and the app
+/devices/*/stub.bin
+
+# put in the app by CI
+/app/src/main/assets/
+/app/src/main/jniLibs/
+
+# keys never belong here
+*.jks
+*.keystore

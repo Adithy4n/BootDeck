@@ -1,0 +1,7 @@
+// Starting point; dependency list unverified.
+cc_binary {
+    name: "imgtool",
+    srcs: ["imgtool.cpp"],
+    shared_libs: ["libbase", "liblog"],
+    static_libs: ["libfiemap", "libfs_mgr_file_wait", "libdm", "liblp", "libext4_utils"],
+}

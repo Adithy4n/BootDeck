@@ -1,0 +1,88 @@
+# Magisk for the TEST ROM only, built from the official source plus magisk/*.patch. No phone result is recorded (AGENTS.md).
+# What it changes and what it does not protect: magisk/recovery/README.txt
+name: Build Magisk (test ROM only)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: v31.1
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Official Magisk release tag (the patches are made for v31.1)'
+        required: true
+        default: v31.1
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Release tags only
+        run: echo "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+' || { echo "not a release tag"; exit 1; }
+      - name: Magisk source (official repo, this tag)
+        uses: actions/checkout@v6
+        with:
+          repository: topjohnwu/Magisk
+          ref: refs/tags/${{ inputs.tag }}
+          submodules: recursive
+      - name: This repo's patches and installer
+        uses: actions/checkout@v6
+        with:
+          path: skyrepo
+          persist-credentials: false
+      - name: Apply patches (stops if a new tag no longer matches)
+        run: |
+          for p in app contain offline race; do git apply -v skyrepo/magisk/sky-$p.patch; done
+          echo "version=${TAG#v}-sky" > config.prop
+      # Magisk's own script asks GitHub for the newest version without a login. On a shared runner that can be refused,
+      # and it then installs a broken file. It runs in the setup action below
+      - name: Use a pinned sccache
+        run: |
+          cat > .github/actions/setup/sccache.sh <<'END'
+          set -euo pipefail
+          n=sccache-v0.23.0-x86_64-unknown-linux-musl
+          t=$(mktemp -d)
+          curl -fsSL --retry 5 --retry-all-errors -o "$t/s.tar.gz" "https://github.com/mozilla/sccache/releases/download/v0.23.0/$n.tar.gz"
+          echo "14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb  $t/s.tar.gz" | sha256sum -c
+          tar xzf "$t/s.tar.gz" -C "$t"
+          sudo install -m 755 "$t/$n/sccache" /usr/local/bin/sccache
+          END
+      - uses: ./.github/actions/setup
+        with:
+          is-asset-build: 'true'   # only caching: 2 GB for sccache (300 MB was full and gave no hits), and Gradle
+      - name: Build
+        run: ./build.py -vr all
+      - name: Check the APK has no network permission
+        run: |
+          aapt=$(ls $ANDROID_HOME/build-tools/*/aapt2 | tail -1)
+          perms=$($aapt dump permissions out/app-release.apk)
+          echo "$perms" | grep -q REQUEST_INSTALL_PACKAGES
+          if echo "$perms" | grep -E 'INTERNET|ACCESS_NETWORK_STATE'; then exit 1; fi
+      - name: Package
+        run: |
+          mkdir -p pack release
+          M=pack/META-INF/com/google/android
+          mkdir -p $M
+          cp skyrepo/magisk/recovery/update-binary skyrepo/magisk/recovery/updater-script $M/
+          cp skyrepo/magisk/recovery/README.txt LICENSE pack/
+          unzip -j -o out/app-release.apk assets/boot_patch.sh assets/util_functions.sh 'lib/arm64-v8a/*' -d pack/bin
+          # the app takes only a zip with this mark (tools/magisk.sh)
+          echo "sky-sandbox magisk 1 ${TAG#v}" > pack/SKYMAGISK
+          for f in busybox magiskboot magiskinit magisk init-ld; do mv pack/bin/lib$f.so pack/bin/$f; done
+          rm -f pack/bin/*.so
+          (cd pack && zip -qr "../release/sky-magisk-${TAG#v}.zip" .)
+          cp out/app-release.apk release/sky-magisk-app.apk
+          cp skyrepo/magisk/*.patch pack/LICENSE release/
+          (cd release && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sky-magisk-release
+          path: release
