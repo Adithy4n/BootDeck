@@ -2,7 +2,8 @@
 First-stage init from AOSP with `skytool patch-init` applied (skytool/src/init_patch.rs, src/init/). Where this page and the code differ, the code
 is right. Seen on sky: first stage works with a 5.10 and a 6.6.166 ROM. What is still open: AGENTS.md.
 
-build-init.yml builds it for Android 16, 16 QPR2, 17 and 17 QPR2. The app picks one by the ROM's build ID (`skytool pick-init`).
+build-init.yml builds it for Android 16, 16 QPR2, 17 and 17 QPR2. The app picks one by the ROM's build ID (`skytool pick-init`);
+of a double ID (AOSPA: CQ2A...-CP2A...) the part it knows counts.
 
 ## Images (imgtool, /data/gsi/test/NAME). No repartitioning.
 - super: one raw image holding the ROM's logical partitions.

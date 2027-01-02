@@ -138,7 +138,8 @@ fi
 grep -q "sky: device setup failed" "$init" || die "$init is not the sky init"
 
 "$SKYTOOL" rom-dtb prepare "$pre" "$in" "$lib/libmergedt_$dev.so"
-"$SKYTOOL" patch-ramdisk "$pre/boot.img" "$init" "$stage/boot.img"
+build=$("$SKYTOOL" build-id "$ota" "$pre/boot.img" "$pre/vendor_boot.img") || die "cannot read the ROM's build ID"
+"$SKYTOOL" patch-ramdisk "$pre/boot.img" "$init" "$stage/boot.img" "$build"
 "$SKYTOOL" strip-bootconfig "$pre/vendor_boot.img" "$stage/vendor_boot.img"
 # moved, not copied: nothing reads these from $pre afterwards
 mv "$pre/dtbo.img" "$pre/rom.dtb" "$pre/main.drop" "$stage/"

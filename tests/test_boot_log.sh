@@ -40,6 +40,10 @@ init() { "$SKYTOOL" boot-log init; }
 case_; b=$c/custdev/roms/test1; cp $t/pick/boot_real.img $b/boot.img; : > $b/vendor_boot.img
 [ "$(init)" = android-17.0.0_r1 ] || die "init: $(init)"
 "$SKYTOOL" patch-ramdisk $t/ramdisk/boot.img $t/ramdisk/init $b/noid.img >/dev/null; mv $b/noid.img $b/boot.img; stops STOP init
+# a ROM that names its build only in the OTA: Flash ROM wrote it down
+cp $t/ramdisk/noprop.img $t/np.img; truncate -s +1M $t/np.img
+"$SKYTOOL" patch-ramdisk $t/np.img $t/ramdisk/init $t/np.out CQ2A.260820.002-CP2A.260605.016 >/dev/null; cp $t/np.out $b/boot.img
+[ "$(init)" = android-17.0.0_r1 ] || die "init, build ID written down: $(init)"
 # rooted: Magisk packs the init away, so it cannot be swapped
 { cat $t/ramdisk/init; echo .backup/.magisk; } > $t/rooted
 "$SKYTOOL" patch-ramdisk $t/ramdisk/boot.img $t/rooted $t/r.img >/dev/null; cp $t/r.img $b/boot.img; stops "Undo root" init

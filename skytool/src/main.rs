@@ -48,8 +48,8 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        ["patch-ramdisk", boot, init, output] => {
-            let out = ramdisk::patch(&fs::read(boot)?, &fs::read(init)?)?;
+        ["patch-ramdisk", boot, init, output, build @ ..] if build.len() < 2 => {
+            let out = ramdisk::patch_as(&fs::read(boot)?, &fs::read(init)?, build.first().copied())?;
             fs::File::create_new(output)?.write_all(&out)?;
             println!("written {output}");
             Ok(())
@@ -103,6 +103,7 @@ fn run() -> Result<()> {
         ["make-super", dir, output] => tools::make_super(dir, output, false),
         ["make-super", "--run", dir, output] | ["make-super", dir, output, "--run"] => tools::make_super(dir, output, true),
         ["prop-guard", mode @ ("check" | "fix"), dir] => tools::prop_guard(dir.as_ref(), *mode == "fix"),
+        ["build-id", ota, boot, vendor_boot] => tools::print_build_id(ota, boot, vendor_boot),
         ["pick-init", ota] => {
             println!("{}", tools::pick_init(ota, None, None)?);
             Ok(())
@@ -141,6 +142,6 @@ fn run() -> Result<()> {
         ["kernel-flash", rest @ ..] => kernel::run(rest),
         ["kernel-inside", rest @ ..] => kernel::inside::run(rest),
         _ => bail!("usage: skytool rip|device|cfg|clean-log|strip-bootconfig|sums|patch-ramdisk|check|sum1mb|rom-info|vbinfo|\
-                    sky-fstab|rom-fstab|fit-boot|unloader|make-super|prop-guard|pick-init|trim-dt|rom-dtb|kernel-flash|kernel-inside|dm|boot-log|prepare-dtb|collect-dt|patch-init ..."),
+                    sky-fstab|rom-fstab|fit-boot|unloader|make-super|prop-guard|pick-init|build-id|trim-dt|rom-dtb|kernel-flash|kernel-inside|dm|boot-log|prepare-dtb|collect-dt|patch-init ..."),
     }
 }

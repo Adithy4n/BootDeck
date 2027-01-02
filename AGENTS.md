@@ -31,6 +31,8 @@ Seen on the phone:
 - odm is erofs on that ROM: its SELinux policy cannot be edited. Boot logging lays a copy over it instead (below).
 - Loop devices give I/O errors on the phone: use device-mapper (`skytool dm`).
 - crDroid 17 v13.2 reports HyperOS's fingerprint in the OTA metadata, so pick-init reads ro.bootimage.build.id from boot.img first.
+- AOSPA 17 (sky): fixed, says the owner (2027-01-02). It has a double build ID (CQ2A...-CP2A...: pick-init takes the part it knows) and
+  no build.prop in the boot ramdisk (patch-ramdisk makes it, with its folders: the kernel silently drops a file without them).
 - The debug log ends when SELinux starts enforcing: the end of the log is not where the boot stops.
 
 Owner (2027-01-01): working on both sky and pipa. Which loader and ROM builds, and what was checked, was not said. No phone result is recorded for:

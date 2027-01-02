@@ -35,9 +35,8 @@ stops "loader for pipa, but the phone is sky" flash sky $t/v3.img; same $t/dev/b
 flash pipa $t/v3.img | grep -q 'FLASH OK' || die "pipa: not flashed"
 grep -q 'LOADER FOR PIPA' $t/dev/boot_a
 
-# the patched init goes in, and build.prop is made if there is none (v3 only)
+# the patched init goes in, and build.prop is made if there is none
 cp $t/ramdisk/noprop.img $t/np.img
-no "$SKYTOOL" patch-ramdisk $t/np.img $t/ramdisk/init $t/np4.out
 poke $t/np.img 40 '\003'
 truncate -s +1M $t/np.img
 "$SKYTOOL" patch-ramdisk $t/np.img $t/ramdisk/init $t/np.out >/dev/null

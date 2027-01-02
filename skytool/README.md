@@ -7,7 +7,7 @@ All the tools, in one Rust program. Build: `cargo build --release` in this folde
 | `patch-boot`, `fit-boot`, `unloader` | the loader in boot.img |
 | `patch-ramdisk`, `change-init`, `check`, `ramdisk-has`, `strip-bootconfig` | the test ROM's boot files |
 | `rom-dtb`, `trim-dt`, `prepare-dtb`, `collect-dt` | device trees |
-| `sky-rip`, `rip`, `make-super`, `vendor-fix`, `prop-guard`, `kernel-flash`, `pick-init` | installing a ROM or kernel |
+| `sky-rip`, `rip`, `make-super`, `vendor-fix`, `prop-guard`, `kernel-flash`, `pick-init`, `build-id` | installing a ROM or kernel |
 | `dm`, `boot-log` | logging the ROM's boots |
 | `sums`, `sum1mb`, `rom-info`, `vbinfo`, `rom-fstab`, `sky-fstab` | reading and checking images |
 | `cfg`, `clean-log` | boot.cfg (list, menu time and default, rename), and logs without personal data |

@@ -210,15 +210,17 @@ pub(crate) fn pack_like(old: &[u8], cpio: &[u8]) -> Result<Vec<u8>> {
     Ok(z.finish()?)
 }
 
-/// Add PROP_FILE, and the folder it is in, in front of the archive's end mark.
-fn add_prop_file(cpio: &[u8]) -> Result<Vec<u8>> {
+/// Add PROP_FILE in front of the archive's end mark, with every folder above it: the kernel drops a file whose
+/// folder is missing, and says nothing. A folder that is there already stays as it is.
+fn add_prop_file(cpio: &[u8], build: Option<&str>) -> Result<Vec<u8>> {
     const END: &[u8] = b"TRAILER!!!\0";
     let at = cpio.windows(END.len()).rposition(|w| w == END).and_then(|p| p.checked_sub(110)).context("damaged cpio: no end")?;
     ensure!(at % 4 == 0 && cpio[at..].starts_with(b"070701"), "damaged cpio");
     let mut out = cpio[..at].to_vec();
-    let text = with_prop(b"");
-    let folder = PROP_FILE.rsplit_once('/').context("path")?.0;
-    for (i, (name, mode, data)) in [(folder, 0o040755, &b""[..]), (PROP_FILE, 0o100644, &text)].into_iter().enumerate() {
+    // the ROM's own name for this line: init_of (boot logging) reads it back
+    let text = with_prop(build.map(|b| format!("ro.bootimage.build.id={b}\n")).unwrap_or_default().as_bytes());
+    let folders = PROP_FILE.match_indices('/').map(|(i, _)| (&PROP_FILE[..i], 0o040755, &b""[..]));
+    for (i, (name, mode, data)) in folders.chain([(PROP_FILE, 0o100644, &text[..])]).enumerate() {
         out.extend_from_slice(b"070701");
         // inode numbers no other entry has
         for v in [0x7fff_0000 + i, mode, 0, 0, 1, 0, data.len(), 0, 0, 0, 0, name.len() + 1, 0] {
@@ -235,7 +237,13 @@ fn add_prop_file(cpio: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub fn patch(img: &[u8], init: &[u8]) -> Result<Vec<u8>> {
-    let version = boot_version(img)?;
+    patch_as(img, init, None)
+}
+
+/// `build`: the ROM's build ID, written down if its ramdisk has no build.prop.
+pub fn patch_as(img: &[u8], init: &[u8], build: Option<&str>) -> Result<Vec<u8>> {
+    boot_version(img)?;
+    ensure!(build.is_none_or(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))), "bad build ID");
     ensure!(init.len() >= 20 && init.starts_with(b"\x7fELF") && init[18..20] == [183, 0], "new init is not an ARM64 ELF");
     let (ksize, rsize) = (u32le(img, 8)?, u32le(img, 12)?);
     let start = PAGE + pad(ksize, PAGE);
@@ -243,13 +251,11 @@ pub fn patch(img: &[u8], init: &[u8]) -> Result<Vec<u8>> {
     ensure!(old.len() == rsize && (old.starts_with(LZ4) || old.starts_with(GZIP)), "ramdisk is truncated, or not lz4 legacy or gzip");
     let (cpio, inits) = rewrite(&unpack(old)?, "init", |_| init.to_vec())?;
     ensure!(inits == 1, "expected one /init, found {inits}");
-    let (mut cpio, mut props) = rewrite(&cpio, PROP_FILE, with_prop)?;
-    if props == 0 && version == 3 {
-        // pipa's ROMs have no such file. First-stage init hands it to the second stage if it is there.
-        cpio = add_prop_file(&cpio)?;
-        props = 1;
+    let (mut cpio, props) = rewrite(&cpio, PROP_FILE, with_prop)?;
+    if props == 0 {
+        // pipa's ROMs and AOSPA have no such file. First-stage init hands it to the second stage if it is there.
+        cpio = add_prop_file(&cpio, build)?;
     }
-    ensure!(props > 0, "the ramdisk has no /{PROP_FILE}: cannot protect the main ROM's lock screen");
     let new = pack_like(old, &cpio)?;
     let mut out = img[..start].to_vec();
     out[12..16].copy_from_slice(&(new.len() as u32).to_le_bytes());
@@ -277,3 +283,7 @@ pub fn patched(img: &[u8]) -> Result<bool> {
     let cpio = unpack(cut(img, 4096 + pad(ksize, 4096), rsize))?;
     Ok(has(&cpio, INIT_MARK) && has_prop(&cpio)?)
 }
+
+#[cfg(test)]
+#[path = "ramdisk_tests.rs"]
+mod tests;

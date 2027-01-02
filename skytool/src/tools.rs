@@ -259,8 +259,8 @@ fn build_code(s: &str) -> Option<&str> {
         .then(|| &s[..4])
 }
 
-/// `:[^/:]+/XXXX.NNNNNN.NNN` anywhere in post-build
-fn post_build_code(s: &str) -> Option<&str> {
+/// The build ID in post-build: what follows `:[^/:]+/`, if it starts like XXXX.NNNNNN.NNN
+fn post_build_id(s: &str) -> Option<&str> {
     let digits = |d: &str, n: usize| d.len() >= n && d.as_bytes()[..n].iter().all(u8::is_ascii_digit);
     for (i, _) in s.match_indices(':') {
         let rest = &s[i + 1..];
@@ -269,12 +269,12 @@ fn post_build_code(s: &str) -> Option<&str> {
             continue;
         }
         let id = &rest[slash + 1..];
-        if let Some(code) = build_code(id)
+        if build_code(id).is_some()
             && digits(&id[5..], 6)
             && id[11..].starts_with('.')
             && digits(&id[12..], 3)
         {
-            return Some(code);
+            return id.split(['/', ':']).next();
         }
     }
     None
@@ -291,16 +291,23 @@ fn init_for(code: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The init for a whole build ID. Qualcomm's source tree puts its own ID before the Android one it is based on
+/// (AOSPA: CQ2A.260820.002-CP2A.260605.016): the first part we have an init for counts.
+fn init_for_id(id: &str) -> Option<(&'static str, &'static str)> {
+    id.split('-').filter_map(build_code).find_map(init_for)
+}
+
 /// The same for an installed ROM, whose OTA is not at hand.
 pub fn init_of(boot: &[u8], vendor_boot: &[u8]) -> Result<&'static str> {
     let id = match boot_id(boot)? {
         Some(i) => Some(i),
         None => vendor_id(vendor_boot)?,
     }.context("the ROM's boot files do not name its build: use Flash ROM")?;
-    Ok(build_code(&id).and_then(init_for).with_context(|| format!("no init for build {id}"))?.0)
+    Ok(init_for_id(&id).with_context(|| format!("no init for build {id}"))?.0)
 }
 
-pub fn pick_init(ota: &str, boot: Option<&str>, vendor_boot: Option<&str>) -> Result<&'static str> {
+/// The ROM's build ID, where it is from, and its SDK level.
+fn build_id(ota: &str, boot: Option<&str>, vendor_boot: Option<&str>) -> Result<(String, &'static str, String)> {
     let mut id = match boot {
         Some(b) => boot_id(&fs::read(b)?)?,
         None => None,
@@ -312,17 +319,28 @@ pub fn pick_init(ota: &str, boot: Option<&str>, vendor_boot: Option<&str>) -> Re
     let mut text = String::new();
     zip.by_name("META-INF/com/android/metadata")?.read_to_string(&mut text)?;
     let meta = |key: &str| text.lines().rev().find_map(|l| l.split_once('=').filter(|p| p.0 == key)).map_or("", |p| p.1);
-    let code = match &id {
-        Some(i) => build_code(i),
-        None => post_build_code(meta("post-build")),
-    };
-    let Some(code) = code else { bail!("no build ID in the ROM") };
+    let build = id.as_deref().or_else(|| post_build_id(meta("post-build")));
+    let Some(build) = build.filter(|b| build_code(b).is_some()) else { bail!("no build ID in the ROM") };
     let from = if id.is_some() { "boot files" } else { "OTA metadata" };
-    let Some((tag, sdk)) = init_for(code) else { bail!("no init for build {} (from the {from})", id.as_deref().unwrap_or(code)) };
-    ensure!(meta("post-sdk-level").trim() == sdk, "build ID ({from}) and SDK level of the ROM do not agree");
+    Ok((build.to_string(), from, meta("post-sdk-level").trim().to_string()))
+}
+
+pub fn pick_init(ota: &str, boot: Option<&str>, vendor_boot: Option<&str>) -> Result<&'static str> {
+    let (build, from, level) = build_id(ota, boot, vendor_boot)?;
+    let Some((tag, sdk)) = init_for_id(&build) else { bail!("no init for build {build} (from the {from})") };
+    ensure!(level == sdk, "build ID ({from}) and SDK level of the ROM do not agree");
     Ok(tag)
+}
+
+pub fn print_build_id(ota: &str, boot: &str, vendor_boot: &str) -> Result<()> {
+    println!("{}", build_id(ota, Some(boot), Some(vendor_boot))?.0);
+    Ok(())
 }
 
 #[cfg(test)]
 #[path = "fit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pick_tests.rs"]
+mod pick_tests;
